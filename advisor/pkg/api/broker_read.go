@@ -16,8 +16,66 @@ import (
 var ErrNotFound = errors.New("not found")
 
 // ErrResponseTooLarge: the broker response exceeded the read limit, so
-// the result would have been incomplete.
+// the result would have been incomplete. Matched (errors.Is) by every
+// ResponseTooLargeError, whatever its limit.
 var ErrResponseTooLarge = fmt.Errorf("broker response larger than %d bytes; the result would be incomplete", maxBrokerResponseBytes)
+
+// ResponseTooLargeError is a broker response refused because its body is
+// longer than Limit bytes.
+type ResponseTooLargeError struct {
+	Limit int64
+}
+
+func (e *ResponseTooLargeError) Error() string {
+	return fmt.Sprintf("broker response larger than %d bytes; the result would be incomplete", e.Limit)
+}
+
+// Is makes errors.Is(err, ErrResponseTooLarge) true for every
+// ResponseTooLargeError.
+func (e *ResponseTooLargeError) Is(target error) bool { return target == ErrResponseTooLarge }
+
+// limitBody bounds a broker response body at limit bytes. io.LimitReader
+// reports a clean EOF at its limit, so a longer body was cut off there and
+// failed later as a JSON parse error ("unexpected end of JSON input") that
+// named neither the size nor the limit. This reader reports the overrun
+// itself: reading past limit returns a ResponseTooLargeError, through
+// io.ReadAll and json.Decoder alike. A body of exactly limit bytes is fine.
+func limitBody(body io.Reader, limit int64) io.Reader {
+	return &limitedBody{r: body, limit: limit, remaining: limit}
+}
+
+type limitedBody struct {
+	r         io.Reader
+	limit     int64
+	remaining int64 // bytes still allowed
+	over      bool  // the body has been seen to run past limit
+}
+
+func (l *limitedBody) Read(p []byte) (int, error) {
+	if l.over {
+		return 0, &ResponseTooLargeError{Limit: l.limit}
+	}
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if l.remaining <= 0 {
+		// At the limit the only acceptable outcome is EOF. One more byte
+		// means the body is longer than the limit.
+		var probe [1]byte
+		n, err := l.r.Read(probe[:])
+		if n > 0 {
+			l.over = true
+			return 0, &ResponseTooLargeError{Limit: l.limit}
+		}
+		return 0, err
+	}
+	if int64(len(p)) > l.remaining {
+		p = p[:l.remaining]
+	}
+	n, err := l.r.Read(p)
+	l.remaining -= int64(n)
+	return n, err
+}
 
 // NotFoundError is a broker 404. Code and Message come from the JSON error
 // body the profile endpoints send ({"error":"workload_not_found",...});
