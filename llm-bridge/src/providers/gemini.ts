@@ -82,6 +82,11 @@ export async function callGemini(
   });
 
   const baseUrl = resolveBaseUrl("GEMINI_BASE_URL", GEMINI_DEFAULT_BASE);
+  // The model is written into the path as given, and deliberately not
+  // percent-encoded: GEMINI_MODEL is the operator's, and a gateway may route
+  // on a "/", "@" or ":" in it. A caller's model (request.model) is kept
+  // inside /models/ by ChatRequestSchema, which refuses "..", "?", "#", "%"
+  // and "\" before the request gets here.
   const url = `${baseUrl}/v1beta/models/${model}:generateContent`;
   const headers = {
     "Content-Type": "application/json",
