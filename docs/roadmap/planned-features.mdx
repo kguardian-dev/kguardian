@@ -10,8 +10,8 @@ icon: "flag-checkered"
 The project shifted to **component-based releases** via
 [release-please](https://github.com/kguardian-dev/kguardian/blob/main/RELEASES.md)
 — each component (controller, broker, frontend, advisor, evaluator,
-llm-bridge, chart) versions independently as features
-land. The release-cohort sections below are kept as a feature-set
+llm-bridge, supplychain, supplychain-matcher, cataloger, chart) versions
+independently as features land. The release-cohort sections below are kept as a feature-set
 narrative; for the current versions of each component, see
 [`.release-please-manifest.json`](https://github.com/kguardian-dev/kguardian/blob/main/.release-please-manifest.json).
 </Note>
@@ -41,11 +41,15 @@ narrative; for the current versions of each component, see
       (configurable via `AUDIT_VERDICTS_RETENTION_DAYS`,
       `AUDIT_VERDICTS_RETENTION_INTERVAL_SECS`,
       `AUDIT_VERDICTS_RETENTION_BATCH_SIZE`).
+    - UI workload filter and command palette (jump to a view, namespace
+      or workload).
 
     **Still in development:**
     - Time-range filtering for policy generation
-    - Policy diff/comparison tool
-    - Improved UI with filtering and search
+    - Policy diff/comparison tool. What ships today is a diff of a
+      workload's observed profile revisions
+      ([`kubectl kguardian profile diff`](/cli/profile)), not a diff of
+      two policies.
 
     **Still planned:**
     - L7 policy hints for Cilium (HTTP, gRPC)
@@ -63,7 +67,7 @@ narrative; for the current versions of each component, see
       `AUDIT_INFLIGHT_PERMITS` semaphore.
     - Frontend "Would-Deny" view consuming
       [`GET /audit/verdicts`](/api-reference/endpoints/audit-verdicts).
-    - `kguardian audit promote` and `audit promote-cluster` CLI
+    - `kubectl kguardian audit promote` and `audit promote-cluster` CLI
       helpers for promoting an audit policy to an enforced
       `networking.k8s.io/v1.NetworkPolicy`.
     - LLM Bridge — AI assistant tab in the UI brokers cluster
@@ -100,11 +104,24 @@ narrative; for the current versions of each component, see
   </Step>
 
   <Step title="Pod Security Standards">
-    **Status:** 💡 Under Consideration
+    **Status:** 🚧 Partially shipped
 
-    **Major Feature: Pod Security Standards**
-    - PSS compliance detection
-    - Auto-labeling recommendations
+    **Shipped:**
+    - Pod Security Standards level per workload, with the failing checks.
+      The Broker evaluates 9 of the 18 upstream controls from the
+      `securityContext` the Controller reports. The other 9 (`hostProcess`,
+      hostPath volumes, host ports, host probes, AppArmor, SELinux,
+      `procMount`, sysctls, volume types) are reported as unevaluated, so
+      a level is an upper bound unless a baseline check fails.
+    - A recommended `securityContext` patch for the failing checks:
+      `kubectl kguardian profile export <namespace>/<kind>/<name> --format pss`.
+      kguardian never applies it.
+    - The same analysis in [`kubectl kguardian profile get`](/cli/profile),
+      in the UI's workload view, and in the assistant's
+      `get_workload_security_profile` tool.
+
+    **Still under consideration:**
+    - Namespace label recommendations (`pod-security.kubernetes.io/*`)
     - Migration assistant from PSPs
     - Violation alerts
 
@@ -153,7 +170,7 @@ graph LR
 
 For commercial licensees:
 
-- **SAML/SSO Integration** - Enterprise authentication
+- **SAML/SSO Integration** - Enterprise authentication. The chart can already put the UI's Gateway API route behind an existing oauth2-proxy and OIDC provider through Envoy Gateway ext-auth ([`frontend.sso`](/installation#gate-the-ui-behind-sso)). SAML is not implemented.
 - **Multi-Tenancy** - Isolated namespaces and data segregation
 - **Advanced Analytics** - ML-based anomaly detection
 - **Premium Support** - SLA-backed support and consulting
@@ -172,14 +189,14 @@ For commercial licensees:
 
 - **GitOps Templates** - Pre-built CI/CD integrations
 - **Policy Testing Framework** - Unit tests for policies
-- **Visual Policy Builder** - Drag-and-drop UI for custom rules
+- **Visual Policy Builder** - The UI's Policy Builder ships: pick a workload, then change its generated `NetworkPolicy`, `CiliumNetworkPolicy` or seccomp profile rule by rule in a visual editor (add and remove rules, peers and ports). The YAML is a read-only view of the result, to copy or download; it cannot be edited as text. A drag-and-drop canvas for custom rules is not built.
 
 ### Security
 
-- **Broker Authentication** - OAuth2, mTLS, API keys
+- **Broker Authentication** - Scoped bearer tokens ship today, opt-in through `broker.auth.enabled`: one token each for `read`, `ingest`, `supplychain`, `catalog` and `admin`, checked per route. OAuth2 and mTLS are not implemented.
 - **Encrypted Storage** - At-rest encryption for PostgreSQL
 - **Audit Logging** - Comprehensive audit trail
-- **SBOM Generation** - Software Bill of Materials for compliance
+- **SBOMs** - Shipped for kguardian's own release images: each platform manifest carries a CycloneDX SBOM attestation ([Verifying Releases](/verifying-releases)). For the images your workloads run there are two opt-in sources, both off by default: the supplychain component reads Trivy Operator `SbomReport`s (`supplychain.enabled`, sent to the Broker only with `supplychain.brokerIngest.enabled`), and the node catalog catalogs running containers with Syft (`nodeCatalog.enabled`). [`kubectl kguardian images sbom`](/cli/images) reads what the Broker holds.
 
 ---
 

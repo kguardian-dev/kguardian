@@ -25,7 +25,7 @@ kubectl get pods -n kguardian
     kubectl get nodes -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.status.nodeInfo.kernelVersion}{"\n"}{end}'
     ```
 
-    **Solution:** Upgrade nodes to kernel 6.2+ or use a distribution with eBPF CO-RE support.
+    **Solution:** Upgrade nodes to kernel 6.2 or newer. The [compatibility table](https://github.com/kguardian-dev/kguardian#-compatibility) lists which distributions ship one by default.
   </Accordion>
 
   <Accordion title="eBPF not enabled" icon="toggle-off">
