@@ -326,6 +326,21 @@ curl -s http://localhost:8080/health
 # {"status":"healthy","hasProvider":true,"mcp":false}
 ```
 
+The UI is the LLM Bridge's only in-cluster caller: its server proxies the chat requests. Any other pod that can route to the `kguardian-llm-bridge` Service can reach the chat route too. On a cluster whose CNI enforces NetworkPolicy (Cilium, Calico), the chart can limit ingress from the pod network to the UI pods:
+
+```yaml
+llmBridge:
+  networkPolicy:
+    enabled: true
+    # Anything else that must reach port 8080, as NetworkPolicyPeer entries:
+    # an ingress controller in front of /mcp, a metrics scraper.
+    allowFrom: []
+```
+
+The policy is off by default and ingress-only, so the LLM Bridge's own calls to the Broker and your LLM provider are never restricted. A peer in `allowFrom` reaches the chat route, `/health` and `/mcp` alike, because all three share the port.
+
+It is defence-in-depth, not isolation. Kubernetes always admits traffic from a pod's own node, so a host-network pod on that node, the Controller included, still reaches the LLM Bridge.
+
 ### Use an OpenAI-Compatible Gateway
 
 To route the assistant through LiteLLM, vLLM, or an enterprise proxy instead of the vendor API, set `ai.baseUrl` — and, because a gateway's model ids are its own, usually `ai.model` too:

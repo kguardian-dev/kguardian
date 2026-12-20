@@ -1897,6 +1897,43 @@ llmBridge:
     minAvailable: 1
     maxUnavailable: ""
 
+  # -- Ingress NetworkPolicy for the llm-bridge. Anything that can route to
+  # its Service can reach the chat route, which spends your LLM provider key
+  # and answers from the broker's telemetry. The frontend is the only
+  # in-cluster caller (its server proxies the UI's chat requests), so the
+  # frontend pods are the only pod peers the policy admits, plus whatever
+  # you list in allowFrom. Ingress-only — the llm-bridge's own egress
+  # (broker, DNS, the LLM provider or gateway) is never restricted. Requires
+  # a NetworkPolicy-enforcing CNI (Cilium, Calico, ...).
+  #
+  # OPT-IN (default false): the chart cannot know what else reaches
+  # llm-bridge in your cluster. An ingress controller or gateway you put in
+  # front of /mcp is cut off the moment the policy applies unless it is in
+  # allowFrom. Rendered only while the assistant is on (ai.enabled or
+  # llmBridge.enabled).
+  #
+  # CAVEAT: this policy is defence-in-depth, NOT airtight isolation.
+  # Kubernetes always admits traffic from the pod's own node whatever a
+  # NetworkPolicy says (the kubelet's probes rely on it), and Cilium and
+  # Calico admit host traffic by default. A hostNetwork pod on that node,
+  # kguardian's own controller included, therefore still reaches
+  # llm-bridge. The policy closes the pod network; it authenticates nobody.
+  networkPolicy:
+    enabled: false
+    # -- Extra ingress peers allowed to reach the llm-bridge HTTP port,
+    # which serves the chat route, /health and (when ai.mcp.enabled) /mcp
+    # together: a peer listed here reaches all three. Each entry is a
+    # standard NetworkPolicyPeer.
+    allowFrom: []
+    # Example — allow an ingress controller running in the "ingress-nginx"
+    # namespace:
+    #   - namespaceSelector:
+    #       matchLabels:
+    #         kubernetes.io/metadata.name: ingress-nginx
+    #     podSelector:
+    #       matchLabels:
+    #         app.kubernetes.io/name: ingress-nginx
+
   metrics:
     serviceMonitor:
       # -- Create a ServiceMonitor for prometheus-operator. llm-bridge does

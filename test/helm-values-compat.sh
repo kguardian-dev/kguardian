@@ -1323,6 +1323,190 @@ assert_render_fails "node-catalog-schema-selinux" "nodeCatalog/worker/seLinuxOpt
 assert_render_fails "node-catalog-schema-unknown-key" "nodeCatalog" \
   --set nodeCatalog.enable=true
 
+# 18. llm-bridge ingress NetworkPolicy (llmBridge.networkPolicy). Off by
+# default, so an install that never sets it renders no policy for llm-bridge,
+# with the assistant on or off.
+render "llm-netpol-default-off" --set ai.enabled=true && {
+  [ -z "$(workload NetworkPolicy kguardian-llm-bridge)" ] || \
+    { echo "FAIL [llm-netpol-default-off]: no llm-bridge NetworkPolicy unless llmBridge.networkPolicy.enabled"; fail=1; }
+  assert_absent "llm-netpol-default-off" "^kind: NetworkPolicy"
+}
+# 18a. On: the spec is compared whole, comments aside, so a peer, port or
+# policy type nobody meant to add cannot ride along unnoticed (an extra
+# `- podSelector: {}` beside the frontend would open llm-bridge to every pod
+# in the namespace). It selects the llm-bridge pods, is ingress-only, and its
+# one rule admits the frontend, the one in-cluster caller, on the http port.
+# netpol_spec <doc>: the policy's spec with comment lines dropped.
+netpol_spec() { sed -n '/^spec:/,$p' <<<"$1" | grep -v '^ *#'; }
+# assert_netpol_spec <label> <doc> <expected spec>
+assert_netpol_spec() {
+  [ "$(netpol_spec "$2")" = "$3" ] || {
+    echo "FAIL [$1]: the llm-bridge NetworkPolicy spec is not exactly the expected one:"
+    # `|| true`: diff exits 1 on a difference, which under `set -e` would end
+    # the run here, before the remaining checks and the summary.
+    diff <(echo "$3") <(netpol_spec "$2") | head -20 || true; fail=1; }
+}
+LLM_NP_ON=(--set ai.enabled=true --set llmBridge.networkPolicy.enabled=true)
+LLM_NP_FRONTEND_ONLY='spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: kguardian-llm-bridge
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: kguardian-frontend
+      ports:
+        - port: http
+          protocol: TCP'
+render "llm-netpol-on" "${LLM_NP_ON[@]}" && {
+  np="$(workload NetworkPolicy kguardian-llm-bridge)"
+  [ -n "$np" ] || { echo "FAIL [llm-netpol-on]: llm-bridge NetworkPolicy did not render"; fail=1; }
+  assert_netpol_spec "llm-netpol-on" "$np" "$LLM_NP_FRONTEND_ONLY"
+  # The policy must land where the Deployment does: neither carries a namespace.
+  if grep -q '^  namespace:' <<<"$np" || workload Deployment kguardian-llm-bridge | grep -q '^  namespace:'; then
+    echo "FAIL [llm-netpol-on]: the policy and the llm-bridge Deployment must share the release namespace"; fail=1
+  fi
+}
+# 18b. allowFrom peers (an ingress controller, a scraper) are a second rule on
+# the same port, passed through as written, and the only addition.
+render "llm-netpol-allow-from" "${LLM_NP_ON[@]}" --set-json \
+  'llmBridge.networkPolicy.allowFrom=[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"ingress-nginx"}},"podSelector":{"matchLabels":{"app.kubernetes.io/name":"ingress-nginx"}}}]' && {
+  assert_netpol_spec "llm-netpol-allow-from" "$(workload NetworkPolicy kguardian-llm-bridge)" "$LLM_NP_FRONTEND_ONLY
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ingress-nginx
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: ingress-nginx
+      ports:
+        - port: http
+          protocol: TCP"
+}
+# 18c. Inert while the assistant is off (no llm-bridge to protect), and it
+# leaves the broker's own policy alone when both are on.
+render "llm-netpol-without-assistant" --set llmBridge.networkPolicy.enabled=true && {
+  assert_deploys "llm-netpol-without-assistant" 4
+  assert_absent  "llm-netpol-without-assistant" "^kind: NetworkPolicy"
+}
+render "llm-netpol-with-broker-netpol" "${LLM_NP_ON[@]}" --set broker.networkPolicy.enabled=true \
+  --set 'broker.networkPolicy.allowedNodeCIDRs={10.0.0.0/16}' && {
+  [ "$(grep -c '^kind: NetworkPolicy' <<<"$OUT")" = "2" ] || \
+    { echo "FAIL [llm-netpol-with-broker-netpol]: expected the broker and llm-bridge policies"; fail=1; }
+  workload NetworkPolicy kguardian-broker | grep -q 'app.kubernetes.io/name: kguardian-llm-bridge' || \
+    { echo "FAIL [llm-netpol-with-broker-netpol]: the broker policy must still admit llm-bridge"; fail=1; }
+}
+# 18d. `helm upgrade --reuse-values` from a release before
+# llmBridge.networkPolicy existed renders the new templates over values with
+# no such block. Simulated, as for nodeCatalog above, with a copy of the chart
+# whose values.yaml has it removed: the assistant must render as it does from
+# the full chart, NOTES must render, and the policy can still be turned on.
+mkdir -p "$PRE/llm-netpol"
+cp -R "$CHART" "$PRE/llm-netpol/kguardian"
+awk '/^llmBridge:/ { lb = 1 }
+     lb && /^[a-zA-Z]/ && !/^llmBridge:/ { lb = 0 }
+     lb && /^  networkPolicy:$/ { skip = 1; next }
+     skip && /^  [a-zA-Z]/ { skip = 0 }
+     !skip' "$CHART/values.yaml" > "$PRE/llm-netpol/kguardian/values.yaml"
+if awk '/^llmBridge:/ { lb = 1; next } lb && /^[a-zA-Z]/ { lb = 0 } lb' "$PRE/llm-netpol/kguardian/values.yaml" \
+  | grep -qE '^  networkPolicy:|^    allowFrom:'; then
+  echo "FAIL [llm-netpol-reuse-values]: could not strip the llmBridge.networkPolicy defaults"; fail=1
+fi
+want="$(helm template compat "$CHART" --set ai.enabled=true --set database.password=cmp 2>&1)"
+got="$(helm template compat "$PRE/llm-netpol/kguardian" --set ai.enabled=true --set database.password=cmp 2>&1)" || \
+  { echo "FAIL [llm-netpol-reuse-values]: render failed: ${got:0:300}"; fail=1; }
+[ "$got" = "$want" ] || {
+  echo "FAIL [llm-netpol-reuse-values]: output differs from a full install:"
+  # `|| true`, as in assert_netpol_spec: without it diff's exit status (or
+  # 141 when head closes the pipe) ends the run before the summary.
+  diff <(echo "$want") <(echo "$got") | head -20 || true; fail=1; }
+if notes="$(helm install compat "$PRE/llm-netpol/kguardian" --dry-run=client --set ai.enabled=true 2>&1)"; then
+  grep -q "Ingress: no chart NetworkPolicy" <<<"$notes" || \
+    { echo "FAIL [llm-netpol-reuse-values]: NOTES must say llm-bridge has no chart NetworkPolicy"; fail=1; }
+else
+  echo "FAIL [llm-netpol-reuse-values]: dry-run install failed: ${notes:0:300}"; fail=1
+fi
+if OUT="$(helm template compat "$PRE/llm-netpol/kguardian" "${LLM_NP_ON[@]}" 2>&1)"; then
+  assert_netpol_spec "llm-netpol-reuse-values" "$(workload NetworkPolicy kguardian-llm-bridge)" "$LLM_NP_FRONTEND_ONLY"
+else
+  echo "FAIL [llm-netpol-reuse-values]: render with the policy on failed: ${OUT:0:300}"; fail=1
+fi
+# 18e. NOTES names the policy when it is on and says it is not airtight (the
+# pod's own node is always admitted), and how to get it when it is off.
+if notes="$(helm install compat "$CHART" --dry-run=client "${LLM_NP_ON[@]}" 2>/dev/null)"; then
+  grep -q 'Ingress: NetworkPolicy "kguardian-llm-bridge" admits the UI pods\.$' <<<"$notes" || \
+    { echo "FAIL [llm-netpol-notes-on]: NOTES must name the llm-bridge NetworkPolicy and its peers"; fail=1; }
+  grep -q "It is not airtight" <<<"$notes" || \
+    { echo "FAIL [llm-netpol-notes-on]: NOTES must say the policy is not airtight"; fail=1; }
+  if grep -q "admits only" <<<"$notes"; then
+    echo "FAIL [llm-netpol-notes-on]: NOTES must not claim the policy admits only the UI pods"; fail=1
+  fi
+else
+  echo "FAIL [llm-netpol-notes-on]: dry-run install failed"; fail=1
+fi
+if notes="$(helm install compat "$CHART" --dry-run=client --set ai.enabled=true 2>/dev/null)"; then
+  grep -q "llmBridge.networkPolicy.enabled=true" <<<"$notes" || \
+    { echo "FAIL [llm-netpol-notes-off]: NOTES must say how to restrict llm-bridge ingress"; fail=1; }
+  if grep -q "admit only" <<<"$notes"; then
+    echo "FAIL [llm-netpol-notes-off]: NOTES must not promise the policy admits only the UI pods"; fail=1
+  fi
+else
+  echo "FAIL [llm-netpol-notes-off]: dry-run install failed"; fail=1
+fi
+
+# A listed peer can be an ipBlock, which is not a pod at all: the line counts
+# the peers and says nothing about where they sit.
+if notes="$(helm install compat "$CHART" --dry-run=client "${LLM_NP_ON[@]}" --set-json \
+  'llmBridge.networkPolicy.allowFrom=[{"ipBlock":{"cidr":"192.0.2.0/24"}}]' 2>/dev/null)"; then
+  grep -q 'admits the UI pods and the 1 peer(s) listed in llmBridge.networkPolicy.allowFrom\.$' <<<"$notes" || \
+    { echo "FAIL [llm-netpol-notes-ipblock]: NOTES must count the allowFrom peers"; fail=1; }
+  if grep -q "from the pod network" <<<"$notes"; then
+    echo "FAIL [llm-netpol-notes-ipblock]: NOTES must not describe an ipBlock peer as on the pod network"; fail=1
+  fi
+else
+  echo "FAIL [llm-netpol-notes-ipblock]: dry-run install failed"; fail=1
+fi
+
+# 18f. An unauthenticated MCP endpoint: NOTES must not tell the operator to put
+# a NetworkPolicy in front of llm-bridge when the chart's is already on (it
+# says who can still read /mcp instead), and with it off must name the value.
+MCP_OPEN=(--set ai.enabled=true --set ai.mcp.enabled=true --set ai.mcp.auth.allowUnauthenticated=true)
+if notes="$(helm install compat "$CHART" --dry-run=client "${MCP_OPEN[@]}" --set llmBridge.networkPolicy.enabled=true 2>/dev/null)"; then
+  if grep -q "NetworkPolicy in front of llm-bridge" <<<"$notes"; then
+    echo "FAIL [llm-netpol-notes-mcp-on]: NOTES asks for a NetworkPolicy that is already on"; fail=1
+  fi
+  grep -q "Every peer the llm-bridge NetworkPolicy admits" <<<"$notes" && grep -q "from /mcp without a token" <<<"$notes" || \
+    { echo "FAIL [llm-netpol-notes-mcp-on]: NOTES must say who can still read /mcp without a token"; fail=1; }
+else
+  echo "FAIL [llm-netpol-notes-mcp-on]: dry-run install failed"; fail=1
+fi
+if notes="$(helm install compat "$CHART" --dry-run=client "${MCP_OPEN[@]}" 2>/dev/null)"; then
+  grep -q "NetworkPolicy in front of llm-bridge (llmBridge.networkPolicy.enabled=true)" <<<"$notes" || \
+    { echo "FAIL [llm-netpol-notes-mcp-off]: NOTES must name llmBridge.networkPolicy.enabled for an open /mcp"; fail=1; }
+else
+  echo "FAIL [llm-netpol-notes-mcp-off]: dry-run install failed"; fail=1
+fi
+
+# 19. NOTES says so when the broker API is unauthenticated (the default), with
+# the values that turn auth on, and stays quiet once it is on.
+if notes="$(helm install compat "$CHART" --dry-run=client 2>/dev/null)"; then
+  grep -q "Broker API auth: OFF" <<<"$notes" && grep -q -- "--set broker.auth.enabled=true" <<<"$notes" || \
+    { echo "FAIL [broker-auth-notes-off]: NOTES must say the broker API is unauthenticated and how to turn auth on"; fail=1; }
+else
+  echo "FAIL [broker-auth-notes-off]: dry-run install failed"; fail=1
+fi
+if notes="$(helm install compat "$CHART" --dry-run=client \
+  --set broker.auth.enabled=true --set broker.auth.existingSecret=kg-broker-token 2>/dev/null)"; then
+  if grep -q "Broker API auth: OFF" <<<"$notes"; then
+    echo "FAIL [broker-auth-notes-on]: no unauthenticated-broker notice once broker.auth is enabled"; fail=1
+  fi
+else
+  echo "FAIL [broker-auth-notes-on]: dry-run install failed"; fail=1
+fi
+
 if [ "$fail" -ne 0 ]; then
   echo "G4 values-compatibility check FAILED"
   exit 1
