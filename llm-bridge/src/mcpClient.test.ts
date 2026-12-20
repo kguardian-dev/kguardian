@@ -72,3 +72,29 @@ test("getToolsCached returns every registered tool in provider format", async ()
     assert.ok(t.parameters, `tool ${t.name} must carry a parameter schema`);
   }
 });
+
+// The system prompt is the only thing that tells the model how to present a
+// tool's result, and nothing else reads it: a line that drifts from what the
+// tool returns fails no other test.
+const promptLine = (tool: string): string => {
+  const line = McpClient.getSystemPrompt().split("\n").find((l) => l.startsWith(`- ${tool}:`));
+  assert.ok(line, `the system prompt has no line for ${tool}`);
+  return line;
+};
+
+test("system prompt: generate_seccomp_profile is an envelope, and mode 'audit' is not a profile to enforce", () => {
+  const line = promptLine("generate_seccomp_profile");
+  // The result is an object around the profile, not a bare profile.
+  assert.match(line, /Returns JSON \{ capture, mode, note, profile \}/);
+  assert.match(line, /present `profile` in a fenced ```json code block/);
+  assert.match(line, /state capture\.level/);
+  // What each mode means, in the registry's own terms.
+  assert.match(line, /mode 'enforce' \(capture 'full'\) is a deny-by-default profile/);
+  assert.match(line, /mode 'audit' means the capture is not known to be complete, so the profile only logs \(SCMP_ACT_LOG\)/);
+  assert.match(line, /relay the note/);
+  assert.match(line, /never call it safe to enforce or suggest changing its defaultAction to a denying one/);
+  // And the registry description the model is also given agrees on the shape.
+  const description = TOOL_DEFS.find((t) => t.name === "generate_seccomp_profile")?.description ?? "";
+  assert.match(description, /Returns JSON: \{ pod_name, namespace, capture: \{ level, complete \}, mode, note\?, profile \}/);
+  assert.match(description, /Otherwise mode is 'audit': profile\.defaultAction is SCMP_ACT_LOG/);
+});

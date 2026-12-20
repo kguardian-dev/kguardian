@@ -4,7 +4,7 @@ import { brokerGetJSON, auditVerdictsQuery, clusterPolicySupport, BrokerHTTPErro
 import {
   filterByNamespace, compactTrafficSummary, compactPodsSummary, filterAlivePods, compactSvc,
 } from "./compaction.js";
-import { seccompFromBrokerSyscalls } from "./generators/seccomp.js";
+import { seccompForPod } from "./generators/seccomp.js";
 import { computeQuery, selectPodFromLatest, summariseComputeHistory } from "./compute.js";
 import {
   buildQuery, clampToolLimit, trimImagePage, trimProfile, trimProfileDiff, trimProfileList, workloadPath, POSTURE_VALUES,
@@ -154,11 +154,16 @@ const handlers: Record<string, Handler> = {
     return warnings.length > 0 ? `${warnings.join("\n")}\n${yaml}` : yaml;
   },
   // Seccomp is generated in-process from the pod's observed syscalls — no
-  // advisor hop. Returned as pretty JSON; the profile is G2-locked to
-  // the frontend and advisor-CLI generators.
+  // advisor hop. Returned as pretty JSON: the profile (G2-locked to the
+  // frontend and advisor-CLI generators) beside the capture tier it was
+  // built from. /pod/syscalls carries no tier, so it is read off the pod
+  // record; a record that cannot be read leaves the tier unknown, which is
+  // never treated as full (seccompForPod).
   generate_seccomp_profile: async (a) => {
-    const syscalls = await brokerGetJSON(`/pod/syscalls/${enc(s(a.pod_name))}`);
-    return JSON.stringify(seccompFromBrokerSyscalls(syscalls), null, 2);
+    const podName = s(a.pod_name);
+    const syscalls = await brokerGetJSON(`/pod/syscalls/${enc(podName)}`);
+    const pod = await brokerGetJSON(`/pod/name/${enc(podName)}`).catch(() => null); // 404 / error ⇒ tier unknown
+    return JSON.stringify(seccompForPod(podName, syscalls, pod), null, 2);
   },
   // --- compute gauges & noisy-neighbour detection ---------------------------
   // The broker computes findings (design D7); these tools only fetch and,

@@ -106,7 +106,7 @@ export const TOOL_DEFS: ToolDef[] = [
   {
     name: "generate_seccomp_profile",
     description:
-      "Generate a least-privilege seccomp profile for a pod from its observed syscalls. Returns ready-to-use seccomp JSON (allow-lists the observed syscalls, denies the rest). Parameter: pod_name (required). Use when the user asks to 'generate/create a seccomp profile' or 'restrict syscalls for X'.",
+      "Generate a seccomp profile for a pod from its observed syscalls. Returns JSON: { pod_name, namespace, capture: { level, complete }, mode, note?, profile }. profile is the seccomp JSON and allow-lists the observed syscalls. Only a 'full' syscall capture records every syscall, so mode is 'enforce' (profile.defaultAction SCMP_ACT_ERRNO, which denies the rest) only when capture.complete is true. Otherwise mode is 'audit': profile.defaultAction is SCMP_ACT_LOG, which logs the rest and blocks nothing, and note says why and how to raise the capture tier. capture.level 'unknown' means kguardian has no tier on record for the pod and is never treated as full. Parameter: pod_name (required). Use when the user asks to 'generate/create a seccomp profile' or 'restrict syscalls for X'.",
     parameters: { type: "object", properties: { pod_name: str("The name of the pod to generate a seccomp profile for") }, required: ["pod_name"] },
   },
   // --- compute gauges & noisy-neighbour detection (design: compute-contention-monitoring.md) ---
