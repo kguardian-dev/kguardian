@@ -139,6 +139,12 @@ Streaming chat over Server-Sent Events — this is what the frontend uses. The r
 
 Rate-limited to **20 requests per minute** per client. (`/mcp` is not covered by this limiter — it has its own, far higher one; see below.)
 
+**Auth.** Off by default: the route takes no credentials, so anything that can reach the Service can spend the provider key and read cluster telemetry through the tools. Set `CHAT_AUTH_TOKEN` and every request must carry `Authorization: Bearer <token>`. A request without it gets a `401` with a `WWW-Authenticate: Bearer realm="kguardian-chat"` header and the same uninformative body `/mcp` returns, whatever its body. With a token set the order is: rate limiter, bearer check, body parser, handler. So a caller without the token never sees the `400` or `413` a bad body would otherwise get, failed attempts count against the rate limit, and a caller over the limit gets a `429` instead. With no token the order is what it has always been (body parser, rate limiter, handler), so a body the parser refuses still does not count against the limit. Comparison is constant-time. This is a separate secret from `MCP_AUTH_TOKEN`, which covers `/mcp` only.
+
+The token must be printable ASCII with no spaces, at most 1024 characters; `openssl rand -hex 32` produces one. The bridge refuses to start on any other value, because no client could send it in a header. Unset or whitespace-only means no auth, unless `CHAT_AUTH_REQUIRED` is `true`: the bridge then refuses to start without a token. That is for a deployment that reads the token from a Secret and must not come up open when the Secret holds an empty value.
+
+The UI never holds the token in the browser. Its server proxies `/llm-api` to this route and, given the same `CHAT_AUTH_TOKEN`, adds the header itself after dropping whatever `Authorization` the browser sent. It refuses to start on a token the bridge would refuse.
+
 **Request:**
 ```json
 {
@@ -205,6 +211,8 @@ Every value below is trimmed before use, and a whitespace-only value counts as u
 | `BROKER_URL` | No | Broker URL (default: `http://kguardian-broker.kguardian.svc.cluster.local:9090`) |
 | `BROKER_AUTH_TOKEN` | No | Bearer token sent to the Broker when broker auth is on. The chart mounts the broker's `read` token here |
 | `ALLOWED_ORIGIN` | No | CORS allowed origin (default: loopback origins only; the UI calls the bridge through its own server-side proxy and needs no CORS) |
+| `CHAT_AUTH_TOKEN` | No | Shared secret required on `POST /api/chat/stream` as `Authorization: Bearer <token>`: printable ASCII, no spaces, at most 1024 characters. Unset means no auth. The UI server reads the same variable and sends it from its `/llm-api` proxy |
+| `CHAT_AUTH_REQUIRED` | No | `true` or `1`: refuse to start when `CHAT_AUTH_TOKEN` is empty, instead of serving the chat route without auth |
 | `LOG_LEVEL` | No | Log level (default: `info`) |
 
 ### Providers
@@ -276,6 +284,8 @@ curl -N -X POST http://localhost:8080/api/chat/stream \
   }'
 ```
 
+With `CHAT_AUTH_TOKEN` set, add `-H "Authorization: Bearer $CHAT_AUTH_TOKEN"`. The UI under `vite dev` calls the bridge straight from the browser, with no proxy to add the header, so leave the variable unset when developing against it.
+
 ### Health Check
 ```bash
 curl http://localhost:8080/health
@@ -300,6 +310,14 @@ curl http://localhost:8080/health
 - A `405` on `GET`/`DELETE` is expected and not a fault; only `POST` is served
 - The startup log states the posture outright: `MCP endpoint: enabled at /mcp (auth: …, rate limit: …/min)` or `MCP endpoint: disabled (set MCP_ENABLED=true to serve tools at /mcp)`
 
+### Chat returns 401
+- `CHAT_AUTH_TOKEN` is set on the bridge and the caller is not sending a matching `Authorization: Bearer <token>`. For the UI, its server needs the same `CHAT_AUTH_TOKEN` in its own environment
+- The startup log states the posture: `Chat endpoint: /api/chat/stream (auth: bearer token required)` or `(auth: none; set CHAT_AUTH_TOKEN to require a bearer token)`
+
+### Bridge exits at startup naming CHAT_AUTH_TOKEN
+- `CHAT_AUTH_REQUIRED is set but CHAT_AUTH_TOKEN is empty`: the token is unset or blank, usually an empty value in the Secret it is read from
+- `CHAT_AUTH_TOKEN is not usable as a bearer token`: the value has a space, a line break in the middle or a non-ASCII character, or is longer than 1024 characters. A trailing newline is fine; it is trimmed
+
 ### Tools not working / LLM can't access data
 - Verify `BROKER_URL` is correct and reachable from the llm-bridge pod
 - Ensure the Broker is running: `kubectl get pods -n kguardian | grep broker`
@@ -317,6 +335,7 @@ curl http://localhost:8080/health
 - API keys are stored as Kubernetes Secrets and never exposed to the frontend
 - Service runs as non-root user
 - CORS restricted via `ALLOWED_ORIGIN`
+- The chat route takes no credentials unless `CHAT_AUTH_TOKEN` is set, so by default anything that can reach the Service can spend the provider key and read cluster telemetry through the tools. Set it, or front the Service with a default-deny NetworkPolicy that admits only the frontend
 - The MCP endpoint is off by default. Enabled, it serves cluster telemetry — pod traffic, syscalls, audit verdicts — to any caller that reaches it, with no LLM in the path and no per-tool authorization. A workload inside the cluster can already read that data from the Broker, whose auth is off by default, so `/mcp` does not newly expose it in-cluster. What it adds is a path out of the cluster, since it is built to be consumed from a workstation over `kubectl port-forward`. Set `MCP_AUTH_TOKEN`, or front the Service with a default-deny NetworkPolicy or a mesh with mTLS
 
 ## License

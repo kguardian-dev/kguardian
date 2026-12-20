@@ -121,8 +121,16 @@ export type LlmProxyDecision =
   | { allow: true }
   | { allow: false; status: 404 | 405; reason: string }
 
+/** The llm-bridge's chat route: the one the bridge can require a token on. */
+const LLM_CHAT_ROUTE = '/api/chat/stream'
+
 /** The llm-bridge routes the UI calls: the chat stream, and the health check. */
-const LLM_ROUTES: Record<string, string> = { '/api/chat/stream': 'POST', '/health': 'GET' }
+const LLM_ROUTES: Record<string, string> = { [LLM_CHAT_ROUTE]: 'POST', '/health': 'GET' }
+
+/** The bridge path of a proxied request URL, with or without the /llm-api prefix. */
+function llmPath(url: string | undefined): string {
+  return (url ?? '').split('?')[0].split('#')[0].replace(/^\/llm-api(?=\/|$)/, '') || '/'
+}
 
 /**
  * Whether the /llm-api proxy forwards a request. The UI only posts to the
@@ -130,23 +138,80 @@ const LLM_ROUTES: Record<string, string> = { '/api/chat/stream': 'POST', '/healt
  * reachable through the UI's origin.
  */
 export function llmProxyDecision(method: string | undefined, url: string | undefined): LlmProxyDecision {
-  const path = (url ?? '').split('?')[0].split('#')[0].replace(/^\/llm-api(?=\/|$)/, '') || '/'
-  const want = LLM_ROUTES[path]
+  const want = LLM_ROUTES[llmPath(url)]
   if (!want) return { allow: false, status: 404, reason: 'not an llm-bridge route the UI uses' }
   const m = (method ?? '').toUpperCase()
   if (m === want || (want === 'GET' && m === 'HEAD')) return { allow: true }
   return { allow: false, status: 405, reason: `${m || 'this method'} is not allowed through the llm-bridge proxy` }
 }
 
+/**
+ * What a chat token may be: printable ASCII with no spaces, at most 1024
+ * characters, the same rule the bridge applies (llm-bridge src/index.ts), so
+ * both ends accept and refuse the same values. It is narrower than what Node
+ * allows in a header value, so a token that passes cannot make setHeader
+ * throw, and short enough to leave room for a request's other headers.
+ */
+const BEARER_TOKEN = /^[\x21-\x7e]{1,1024}$/
+
+/**
+ * The Authorization value the /llm-api proxy presents on the llm-bridge's
+ * chat route, or undefined when CHAT_AUTH_TOKEN is unset. The bridge, given
+ * the same token, refuses a chat request without it. Like BROKER_AUTH_TOKEN
+ * it is read on the server at runtime and never reaches the browser bundle.
+ *
+ * Throws on a token that cannot go in a header, naming the variable and not
+ * the value. This runs when the config is evaluated, so the server fails to
+ * start; left until the first proxied request, the same value threw inside
+ * the proxy's event listener and took the server down for every visitor.
+ */
+export function chatAuthHeader(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const token = env.CHAT_AUTH_TOKEN?.trim()
+  if (!token) return undefined
+  if (!BEARER_TOKEN.test(token)) {
+    throw new Error(
+      'CHAT_AUTH_TOKEN is not usable as a bearer token: it must be printable ASCII with no spaces, ' +
+      'at most 1024 characters, and the value set is not. Generate one with: openssl rand -hex 32',
+    )
+  }
+  return `Bearer ${token}`
+}
+
+/**
+ * Sets the Authorization header of a proxied request, or leaves the request
+ * with none when Node refuses the value. Never throws: it is called from the
+ * proxy's event listener, where a throw is an uncaught exception that ends
+ * the server. chatAuthHeader already refuses such a value at startup; this
+ * keeps one bad value from costing more than its own request either way.
+ */
+export function setAuthorization(req: HeaderSink, value: string): void {
+  try {
+    req.setHeader('authorization', value)
+  } catch {
+    req.removeHeader('authorization')
+  }
+}
+
 /** The /llm-api → llm-bridge proxy shared by the dev server and vite preview. */
 export function llmProxy(env: NodeJS.ProcessEnv = process.env): ProxyOptions {
+  const authHeader = chatAuthHeader(env)
   return {
     target: env.VITE_LLM_BRIDGE_URL || 'http://localhost:8080',
     changeOrigin: true,
     rewrite: (path) => path.replace(/^\/llm-api/, ''),
     bypass: (req, res) => {
       const d = llmProxyDecision(req.method, req.url)
-      if (d.allow) return undefined
+      if (d.allow) {
+        // The credentials are rewritten here, on the incoming request, which
+        // every proxied request passes through. The proxyReq hook below does
+        // the same again, but vite does not call it for a request with an
+        // Expect header (curl adds one to a body over 1 kB): left to that
+        // hook alone, such a request carried the caller's Authorization to
+        // the bridge and no chat token.
+        delete req.headers.authorization
+        if (authHeader && llmPath(req.url) === LLM_CHAT_ROUTE) req.headers.authorization = authHeader
+        return undefined
+      }
       if (!res) return false // websocket upgrade: vite answers 404
       res.statusCode = d.status
       res.setHeader('Content-Type', 'text/plain')
@@ -154,9 +219,16 @@ export function llmProxy(env: NodeJS.ProcessEnv = process.env): ProxyOptions {
       return req.url ?? '/'
     },
     configure: (proxy) => {
-      // Behind an SSO proxy the browser's Authorization header is the user's
-      // ID token; the bridge does not use it and should not receive it.
-      proxy.on('proxyReq', (proxyReq) => proxyReq.removeHeader('authorization'))
+      proxy.on('proxyReq', (proxyReq, req) => {
+        // Behind an SSO proxy the browser's Authorization header is the user's
+        // ID token; the bridge does not use it and should not receive it.
+        proxyReq.removeHeader('authorization')
+        // The server-held chat token goes in its place on the chat route,
+        // the only one that takes it, and only on a request the allowlist
+        // forwards, even if the bypass hook were skipped.
+        const chat = llmPath(req.url) === LLM_CHAT_ROUTE && llmProxyDecision(req.method, req.url).allow
+        if (authHeader && chat) setAuthorization(proxyReq, authHeader)
+      })
     },
   }
 }

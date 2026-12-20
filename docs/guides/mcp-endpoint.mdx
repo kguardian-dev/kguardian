@@ -92,9 +92,11 @@ kubectl -n kguardian port-forward svc/kguardian-llm-bridge 8080:8080
 
 The endpoint is then at `http://localhost:8080/mcp`.
 
-<Tip>
-For a longer-lived setup, expose the LLM Bridge through your ingress and use the public URL instead. Keep the bearer token — outside a port-forward it is the only thing standing between the internet and your cluster's telemetry.
-</Tip>
+<Warning>
+For a longer-lived setup you can publish the endpoint through your ingress, but route only the `/mcp` path, never the whole LLM Bridge Service. The MCP bearer token covers `/mcp` and nothing else. The same port serves the assistant's chat route, `POST /api/chat/stream`, which spends your provider API key and answers with the same telemetry through the tools. It takes no token by default, and the one it can be given (`CHAT_AUTH_TOKEN`, described in the [LLM Bridge README](https://github.com/kguardian-dev/kguardian/blob/main/llm-bridge/README.md#post-apichatstream)) is a different secret from the MCP token.
+
+Keep the MCP token as well: on a public URL it is the only thing between the internet and `/mcp`.
+</Warning>
 
 <Note>
 LLM Bridge allows only loopback browser origins (`localhost`, `127.0.0.1`, `[::1]`) by default. A browser-based MCP client served from any other origin must set `ALLOWED_ORIGIN` to that origin, through the chart's `llmBridge.env` value (for example `llmBridge.env: [{name: ALLOWED_ORIGIN, value: "https://mcp-client.example.com"}]`). CLI clients such as Claude Code are not affected.
