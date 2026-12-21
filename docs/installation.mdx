@@ -15,7 +15,7 @@ Before installing kguardian, verify your environment meets these requirements:
     **Required:**
     - Kubernetes version: **1.19+**
     - Node OS: **Linux**
-    - Kernel version: **6.2+** (for eBPF support)
+    - Kernel version: **6.2+**
     - Container runtime: **containerd** (required — Docker and CRI-O are not supported)
 
     **Verify kernel version:**
@@ -45,7 +45,7 @@ Before installing kguardian, verify your environment meets these requirements:
 </AccordionGroup>
 
 <Warning>
-**Kernel Compatibility:** kguardian requires Linux kernel 6.2+ for eBPF CO-RE (Compile Once, Run Everywhere) support. Older kernels may work with manual BPF program compilation but are not officially supported.
+**Kernel Compatibility:** kguardian supports Linux kernel 6.2 and newer on every node that runs the Controller. Its eBPF programs are CO-RE (Compile Once, Run Everywhere), so the kernel must also be built with BTF. Older kernels are not supported.
 </Warning>
 
 ---
@@ -298,7 +298,7 @@ helm install kguardian oci://ghcr.io/kguardian-dev/charts/kguardian \
 
 ### AI Assistant
 
-The assistant is optional and off by default. It is one workload — the LLM Bridge — that runs the 23 tools and the policy/seccomp generation in-process against the Broker.
+The assistant is optional and off by default. It is one workload — the LLM Bridge — that runs its tools and the policy/seccomp generation in-process against the Broker.
 
 Create a Secret holding your provider API key under the key `api-key`, then turn the assistant on with the provider name and the Secret:
 
@@ -368,7 +368,7 @@ Errors are diagnostic rather than silent. A malformed or scheme-less base URL fa
 
 ### Serve the MCP Endpoint
 
-The LLM Bridge can serve its 23 tools to external MCP clients at `POST /mcp` on its existing port, so Claude Code or another MCP client can query your cluster's observed telemetry and generate policies from it. It is off by default:
+The LLM Bridge can serve the assistant's tools to external MCP clients at `POST /mcp` on its existing port, so Claude Code or another MCP client can query your cluster's observed telemetry and generate policies from it. It is off by default:
 
 ```yaml
 ai:

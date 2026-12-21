@@ -46,7 +46,7 @@ controller:
     repository: ghcr.io/kguardian-dev/kguardian/controller
     # -- Controller image pull policy
     pullPolicy: IfNotPresent
-    # -- Controller version tag (auto-updated by release-please)
+    # -- Controller version tag (bumped by Renovate or by hand, not by release-please)
     tag: "1.17.2"
     # -- Overrides the image tag using SHA digest
     sha: ""
@@ -594,7 +594,7 @@ broker:
     repository: ghcr.io/kguardian-dev/kguardian/broker
     # -- Broker image pull policy
     pullPolicy: IfNotPresent
-    # -- Broker version tag (auto-updated by release-please)
+    # -- Broker version tag (bumped by Renovate or by hand, not by release-please)
     tag: "1.20.1"
     # -- Overrides the image tag using SHA digest
     sha: ""
@@ -1471,7 +1471,7 @@ frontend:
     repository: ghcr.io/kguardian-dev/kguardian/frontend
     # -- Frontend image pull policy
     pullPolicy: IfNotPresent
-    # -- Frontend version tag (auto-updated by release-please)
+    # -- Frontend version tag (bumped by Renovate or by hand, not by release-please)
     tag: "1.21.1"
     # -- Overrides the image tag using SHA digest
     sha: ""
@@ -1719,7 +1719,7 @@ ai:
   #   model: my-team/llama-3.3-70b
   model: ""
 
-  # External MCP endpoint. Serves kguardian's 12 tools over Model Context
+  # External MCP endpoint. Serves the assistant's tools over Model Context
   # Protocol (StreamableHTTP) at /mcp on the llm-bridge's existing port 8080,
   # so external MCP clients can query cluster telemetry and generate policies.
   # No extra Deployment, Service, or listener — just another route.
@@ -1793,7 +1793,7 @@ llmBridge:
     repository: ghcr.io/kguardian-dev/kguardian/llm-bridge
     # -- LLM Bridge image pull policy
     pullPolicy: IfNotPresent
-    # -- LLM Bridge version tag (auto-updated by release-please)
+    # -- LLM Bridge version tag (bumped by Renovate or by hand, not by release-please)
     tag: "1.13.2"
     # -- Overrides the image tag using SHA digest
     sha: ""
@@ -1970,7 +1970,7 @@ evaluator:
     repository: ghcr.io/kguardian-dev/kguardian/evaluator
     # -- Evaluator image pull policy
     pullPolicy: IfNotPresent
-    # -- Evaluator version tag (auto-updated by release-please)
+    # -- Evaluator version tag (bumped by Renovate or by hand, not by release-please)
     tag: "v0.5.2"
     # -- Overrides the image tag using SHA digest
     sha: ""

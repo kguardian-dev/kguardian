@@ -1,8 +1,8 @@
 # kguardian LLM Bridge
 
-A microservice that connects the kguardian frontend to LLM providers (OpenAI, Anthropic, Gemini, GitHub Copilot) and gives the model access to cluster data. All 12 assistant tools, plus NetworkPolicy and seccomp profile generation, run in-process — there's no separate backend service for the model to call.
+A microservice that connects the kguardian frontend to LLM providers (OpenAI, Anthropic, Gemini, GitHub Copilot) and gives the model access to cluster data. All of the assistant's tools, plus NetworkPolicy and seccomp profile generation, run in-process — there's no separate backend service for the model to call.
 
-The same 23 tools can optionally be served to *external* MCP clients (Claude Code, for one) over StreamableHTTP at `POST /mcp` on this service's existing port. That endpoint is off by default; see [MCP Endpoint](#mcp-endpoint) below and the [Connect an MCP client guide](https://docs.kguardian.dev/guides/mcp-endpoint) for the client-side setup.
+The same tools can optionally be served to *external* MCP clients (Claude Code, for one) over StreamableHTTP at `POST /mcp` on this service's existing port. That endpoint is off by default; see [MCP Endpoint](#mcp-endpoint) below and the [Connect an MCP client guide](https://docs.kguardian.dev/guides/mcp-endpoint) for the client-side setup.
 
 ## Architecture
 
@@ -20,7 +20,7 @@ The same 23 tools can optionally be served to *external* MCP clients (Claude Cod
                       └─────────────┘      └─────────────┘
 ```
 
-The bridge exists so LLM API keys stay isolated from the Broker, the AI workload can scale independently, and the Broker stays focused on telemetry. It selects the first provider with a configured API key and exposes streaming chat over SSE. When the model calls a tool, the bridge executes it in-process (`src/tools/execute.ts`): the 21 read tools fetch and compact data straight from the Broker (`src/tools/backendClient.ts`, `src/tools/compaction.ts`, `src/tools/posture.ts` for the bounded profile and image tools, and `src/tools/vulns.ts` for the vulnerability and SBOM tools), and the 2 generation tools (`generate_network_policy`, `generate_seccomp_profile`) build the policy/profile locally from the same observed-traffic and observed-syscall data, using the same algorithms as the advisor CLI (`src/tools/generators/`). See `src/tools/registry.ts` for the full tool list and descriptions.
+The bridge exists so LLM API keys stay isolated from the Broker, the AI workload can scale independently, and the Broker stays focused on telemetry. It selects the first provider with a configured API key and exposes streaming chat over SSE. When the model calls a tool, the bridge executes it in-process (`src/tools/execute.ts`): the read tools fetch and compact data straight from the Broker (`src/tools/backendClient.ts`, `src/tools/compaction.ts`, `src/tools/posture.ts` for the bounded profile and image tools, and `src/tools/vulns.ts` for the vulnerability and SBOM tools), and the two generation tools (`generate_network_policy`, `generate_seccomp_profile`) build the policy/profile locally from the same observed-traffic and observed-syscall data, using the same algorithms as the advisor CLI (`src/tools/generators/`). See `src/tools/registry.ts` for the full tool list and descriptions.
 
 Its only upstream is the Broker (`BROKER_URL`) — there's no MCP transport hop and no advisor service call; tool execution and policy/seccomp generation both happen inside this process.
 
@@ -137,7 +137,7 @@ Health check. Read by the chart's liveness and readiness probes and by the front
 
 Streaming chat over Server-Sent Events — this is what the frontend uses. The response is a stream of `text`, `thinking`, `tool_use`, `tool_result`, and a terminal `done` (or `error`) event, with `: ping` keepalives while the model works. Anthropic, OpenAI and Copilot (including any OpenAI-compatible gateway behind `OPENAI_BASE_URL`) stream natively, so text arrives as it is generated and each tool call is reported as it runs. Gemini runs to completion and arrives as a single `text` chunk after its `tool_use`/`tool_result` events.
 
-Rate-limited to **20 requests per minute** per client. (`/mcp` is not covered by this limiter — it has its own, far higher one; see below.)
+Rate-limited to **20 requests per minute** per source IP, counted separately by each replica (the store is in-memory). The UI reaches this route through the frontend's server-side proxy, so the source IP is the frontend pod's: every UI user behind that pod shares one bucket. (`/mcp` is not covered by this limiter — it has its own, far higher one; see below.)
 
 **Auth.** Off by default: the route takes no credentials, so anything that can reach the Service can spend the provider key and read cluster telemetry through the tools. Set `CHAT_AUTH_TOKEN` and every request must carry `Authorization: Bearer <token>`. A request without it gets a `401` with a `WWW-Authenticate: Bearer realm="kguardian-chat"` header and the same uninformative body `/mcp` returns, whatever its body. With a token set the order is: rate limiter, bearer check, body parser, handler. So a caller without the token never sees the `400` or `413` a bad body would otherwise get, failed attempts count against the rate limit, and a caller over the limit gets a `429` instead. With no token the order is what it has always been (body parser, rate limiter, handler), so a body the parser refuses still does not count against the limit. Comparison is constant-time. This is a separate secret from `MCP_AUTH_TOKEN`, which covers `/mcp` only.
 
@@ -174,7 +174,7 @@ Upstream provider rate limits and overloads are surfaced with an actionable mess
 
 ## MCP Endpoint
 
-`POST /mcp` serves the same 23 tools to external MCP clients over StreamableHTTP, on this service's existing port — no second listener, Service, or Deployment. It is **off by default**: without `MCP_ENABLED` the route is never mounted and the path 404s exactly as if the build never had it.
+`POST /mcp` serves the same tools to external MCP clients over StreamableHTTP, on this service's existing port — no second listener, Service, or Deployment. It is **off by default**: without `MCP_ENABLED` the route is never mounted and the path 404s exactly as if the build never had it.
 
 This is not the return of the retired standalone Go `mcp-server` (removed in PR #1197). It is the same in-process registry (`src/tools/registry.ts`) that the provider loops already use, re-served over HTTP — `tools/list` passes each tool's `parameters` through verbatim, so an external client and the LLM see byte-identical definitions.
 

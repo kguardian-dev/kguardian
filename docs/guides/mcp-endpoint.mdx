@@ -4,7 +4,7 @@ description: "Point Claude Code or any MCP client at your cluster's observed tel
 icon: "plug"
 ---
 
-kguardian's assistant runs 23 tools against the Broker: pod traffic, syscalls, pod and service inventory, network-policy audit verdicts, compute contention, workload security profiles, the image inventory, vulnerabilities and SBOMs, and generation of least-privilege `NetworkPolicy` and seccomp profiles from that observed baseline. The web UI is one way to reach them.
+kguardian's assistant runs its tools against the Broker: pod traffic, syscalls, pod and service inventory, network-policy audit verdicts, compute contention, workload security profiles, the image inventory, vulnerabilities and SBOMs, image signatures and `ImageTrustPolicy` results, and generation of least-privilege `NetworkPolicy` and seccomp profiles from that observed baseline. The web UI is one way to reach them.
 
 The other is to point your own MCP client at the cluster. Enable the endpoint, port-forward, add one server entry, and the agent you already work in can ask about real observed behaviour and turn it into policy YAML — without an API key of kguardian's own, and without leaving your terminal.
 
