@@ -152,6 +152,10 @@ Rate-limited to **20 requests per minute** per client. (`/mcp` is not covered by
 
 Only `message` is required (1–50000 characters). `provider` is one of `openai`, `anthropic`, `gemini`, `copilot`; omitted, the first provider with a configured key is used.
 
+`model` overrides the provider's default for this request. It is at most 200 characters of ASCII letters, digits and `. _ : / @ + -`, with no `..` in it. Anything else is a `400`, whether or not `ALLOWED_MODELS` is set: an id over 200 characters, one containing `..`, and one containing any other character, which means whitespace, control and non-ASCII characters and the rest of the punctuation (`? # % \ ~ = , ( ) * !` and so on). The Gemini path writes the id into the request URL as given, so `..`, `?`, `#`, `%`, `\` and whitespace would change where that URL points. The other characters are refused because the rule lists what model ids are known to use, not what is known to be harmful. Only a `model` named in a request is checked: a default set through `OPENAI_MODEL` and its siblings is not, so an id the rule refuses (a gateway alias with a space in it, say) still works as the default. With `ALLOWED_MODELS` set, a `model` that is not on the list is a `400` (`Model not allowed`) too. A request that names no model gets the default and is not checked against the list.
+
+`history` entries have the role `user`, `assistant` or `system`. `system` entries are accepted and dropped on every provider: the only system prompt the model sees is the bridge's own.
+
 **Error response** (before the stream opens — a failure mid-stream arrives as an SSE `error` event instead):
 ```json
 {
@@ -225,6 +229,7 @@ At least one API key is required, and the key alone decides whether a provider i
 | `GITHUB_TOKEN` | No* | GitHub token for Copilot |
 | `COPILOT_BASE_URL` | No | Base URL for the Copilot API (default: `https://api.githubcopilot.com`) |
 | `COPILOT_MODEL` | No | Default model (default: `gpt-4o`) |
+| `ALLOWED_MODELS` | No | Comma-separated model ids a chat request may name in `model`, matched exactly. Unset, every id the request schema accepts is passed to the provider; the schema refuses some ids either way (see `model` under `POST /api/chat/stream`). The defaults above are not checked against it. The startup log prints the list in force: `Models a request may name: …` |
 
 *At least one LLM provider API key is required.
 
@@ -315,6 +320,7 @@ curl http://localhost:8080/health
 ## Security
 
 - API keys are stored as Kubernetes Secrets and never exposed to the frontend
+- A chat request can name the model, so by default a caller can pick any model the key or gateway serves. `ALLOWED_MODELS` limits that to a list
 - Service runs as non-root user
 - CORS restricted via `ALLOWED_ORIGIN`
 - The MCP endpoint is off by default. Enabled, it serves cluster telemetry — pod traffic, syscalls, audit verdicts — to any caller that reaches it, with no LLM in the path and no per-tool authorization. A workload inside the cluster can already read that data from the Broker, whose auth is off by default, so `/mcp` does not newly expose it in-cluster. What it adds is a path out of the cluster, since it is built to be consumed from a workstation over `kubectl port-forward`. Set `MCP_AUTH_TOKEN`, or front the Service with a default-deny NetworkPolicy or a mesh with mTLS

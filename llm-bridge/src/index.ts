@@ -99,6 +99,29 @@ function getAvailableProviders(): LLMProvider[] {
   return availableProvidersFromEnv(process.env);
 }
 
+/**
+ * The model ids a chat request may name, from ALLOWED_MODELS (comma-separated,
+ * matched exactly and case-sensitively), or null when it is unset or blank
+ * and every id the request schema accepts is passed through to the provider.
+ * (The schema refuses some ids whatever this is set to: see ModelSchema.)
+ *
+ * The caller picks the model and the bridge sends it with the operator's API
+ * key, so without a list a caller can move every request to the most
+ * expensive model the key, or the gateway behind it, will serve.
+ *
+ * Only a model the request names is checked. A request that names none (the
+ * UI never does) gets the provider's default, which is the operator's own
+ * setting (OPENAI_MODEL and friends), so leaving the default off the list
+ * does not break the UI. Pure, so it is unit-testable.
+ */
+export function allowedModelsFromEnv(env: Record<string, string | undefined>): Set<string> | null {
+  const models = (env.ALLOWED_MODELS ?? "")
+    .split(",")
+    .map((model) => model.trim())
+    .filter(Boolean);
+  return models.length > 0 ? new Set(models) : null;
+}
+
 // Provider resolution shared by the JSON and SSE chat routes. Returns either
 // the resolved provider or a ready-to-send error (status + body) so both
 // routes apply identical "no provider" / "provider not configured" handling.
@@ -175,6 +198,15 @@ app.post("/api/chat/stream", chatLimiter, async (req: Request, res: Response) =>
   // the SSE headers have not been written yet.
   try {
     chatRequest = ChatRequestSchema.parse(req.body);
+    const allowedModels = allowedModelsFromEnv(process.env);
+    if (allowedModels && chatRequest.model && !allowedModels.has(chatRequest.model)) {
+      // Names the refused model (the schema bounds its length and characters)
+      // and not the list, which is the operator's configuration.
+      return res.status(400).json({
+        error: "Model not allowed",
+        details: `Model "${chatRequest.model}" is not in ALLOWED_MODELS; omit model to use the default`,
+      } as ErrorResponse);
+    }
     const resolution = resolveProvider(chatRequest);
     if (!resolution.ok) {
       return res.status(resolution.status).json(resolution.body);
@@ -276,6 +308,12 @@ function startServer() {
     log.info(`LLM Bridge listening on port ${port}`);
     log.info(`Broker URL: ${process.env.BROKER_URL || "(default)"}`);
     log.info(`Available providers: ${availableProviders.join(", ") || "NONE"}`);
+    const allowedModels = allowedModelsFromEnv(process.env);
+    log.info(
+      allowedModels
+        ? `Models a request may name: ${[...allowedModels].join(", ")}`
+        : "Models a request may name: any (set ALLOWED_MODELS to restrict them)",
+    );
     // State the MCP posture explicitly at startup. "Is it on, and does it
     // want a token?" is the first thing an operator debugging a client
     // connection needs, and inferring it from the absence of a log line is
