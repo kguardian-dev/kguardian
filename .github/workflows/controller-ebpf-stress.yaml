@@ -34,7 +34,7 @@ jobs:
     # (controller-ebpf-kernels.yaml): vmtest-action cannot install qemu on
     # ubuntu-26.04, where ubuntu-latest points, so the run would fail before
     # the VM boots.
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 120
     steps:
       # The input goes into a vmtest command, which a shell parses on the
