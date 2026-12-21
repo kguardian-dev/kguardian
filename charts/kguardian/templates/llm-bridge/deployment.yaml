@@ -50,7 +50,7 @@ spec:
           env:
             - name: PORT
               value: "{{ .Values.llmBridge.container.port }}"
-            # the assistant runs all 12 tools in-process and reaches
+            # the assistant runs all of its tools in-process and reaches
             # the data plane directly — no mcp-server hop, and policy/seccomp
             # generation is in-process too, so it only needs the broker.
             - name: BROKER_URL
@@ -67,9 +67,19 @@ spec:
             # still required — provider availability is gated on the API key
             # alone, so a gateway without ai.secret leaves the assistant dark.
             {{- include "kguardian.aiEndpointEnv" . | nindent 12 }}
+            {{- /* Model ids a chat request may name (ai.allowedModels).
+                   Renders nothing unless set. */}}
+            {{- with include "kguardian.allowedModelsEnv" . }}
+            {{- . | nindent 12 }}
+            {{- end }}
             # External MCP endpoint (ai.mcp.*) at /mcp on this same port.
             # Emits nothing unless enabled, so the path 404s by default.
             {{- include "kguardian.mcpEnv" . | nindent 12 }}
+            {{- /* Chat route token (ai.chat.auth); the frontend mounts the
+                   same one. Renders nothing unless set. */}}
+            {{- with include "kguardian.chatAuthEnv" (dict "root" $ "required" true) }}
+            {{- . | nindent 12 }}
+            {{- end }}
             {{- if .Values.llmBridge.secrets.openai.enabled }}
             - name: OPENAI_API_KEY
               valueFrom:

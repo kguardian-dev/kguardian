@@ -42,6 +42,7 @@
 
 import type { NetworkTraffic, PodInfo, ServiceInfo } from '../types';
 import { isPrivateAddress } from './ipCidr';
+import { podSelector } from './selectorLabels';
 
 /** Tooltip for the map node that aggregates guarded-out peers. */
 export const UNATTRIBUTED_PEER_TOOLTIP = 'former holder of this IP; no live pod matched at flow time';
@@ -432,15 +433,11 @@ export function peerGroupIdentity(pod: PodInfo): string {
 }
 
 /**
- * Selector labels for a peer pod: its workload selector labels, else its
- * pod labels. null when the record carries neither (or is a placeholder);
- * the caller must then emit an ipBlock, never a guessed selector.
+ * Selector labels for a peer pod: its workload selector labels when they are
+ * usable (utils/selectorLabels), else its pod labels. null when the record
+ * carries neither (or is a placeholder); the caller must then emit an
+ * ipBlock, never a guessed selector.
  */
 export function peerSelectorLabels(pod: PodInfo): Record<string, string> | null {
-  if (pod.workload_selector_labels && Object.keys(pod.workload_selector_labels).length > 0) {
-    return pod.workload_selector_labels;
-  }
-  const podLabels = pod.pod_obj?.metadata?.labels;
-  if (podLabels && Object.keys(podLabels).length > 0) return podLabels;
-  return null;
+  return podSelector(pod).labels;
 }

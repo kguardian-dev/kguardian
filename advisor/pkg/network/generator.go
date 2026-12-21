@@ -42,10 +42,15 @@ func (s *PolicyService) UseBrokerData(data BrokerData) {
 }
 
 // RegisterGenerator registers a policy generator for a specific policy type,
-// injecting the service's broker data source so peer resolution uses it.
+// injecting the service's broker data source so peer resolution uses it, and
+// turning on its selector notes: a policy the CLI writes out says what its
+// selectors are built from (selector_labels.go).
 func (s *PolicyService) RegisterGenerator(generator PolicyGenerator) {
 	if aware, ok := generator.(brokerDataAware); ok {
 		aware.setBrokerData(s.data)
+	}
+	if aware, ok := generator.(selectorNotesAware); ok {
+		aware.setSelectorNotes(true)
 	}
 	s.generators[generator.GetType()] = generator
 }

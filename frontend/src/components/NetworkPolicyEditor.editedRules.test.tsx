@@ -10,8 +10,12 @@ import { UNKNOWN_CLUSTER_ENVIRONMENT } from '../types';
 // endpoint, CIDR or entity does too, so a rule with no peers used to be
 // exported as allow-all while the editor said "No sources defined".
 
+// A record carries the labels its workload's selector matches, as the
+// Broker's do: a stored selector the pod's labels do not contain is not used
+// (utils/selectorLabels).
 const podRecord = (p: Partial<PodInfo> & { pod_name: string; pod_ip: string }): PodInfo => ({
-  pod_namespace: 'default', time_stamp: '2026-09-03T00:00:00', node_name: 'worker-0', is_dead: false, ...p,
+  pod_namespace: 'default', time_stamp: '2026-09-03T00:00:00', node_name: 'worker-0', is_dead: false,
+  pod_obj: { metadata: { labels: p.workload_selector_labels ?? {} } }, ...p,
 });
 const api = podRecord({ pod_name: 'api-0', pod_ip: '10.0.0.9', pod_namespace: 'prod', started_at: '2026-01-01T00:00:00', workload_selector_labels: { app: 'api' } });
 

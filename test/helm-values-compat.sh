@@ -256,6 +256,201 @@ render "gateway-whitespace" \
 assert_render_fails "gateway-no-provider" "require ai.provider" \
   --set ai.enabled=true --set ai.baseUrl=http://gw.example.com:4000/v1
 
+# Image tags for the ai.allowedModels and ai.chat.auth cases below. The chart
+# refuses either value on a release that ignores it (7e and 8o), so every case
+# that sets one names its tags instead of leaning on the chart's defaults,
+# which move with every release. 1.13.2 and 1.21.1 are the last llm-bridge and
+# frontend releases that ignore the variables.
+OLD_BRIDGE=(--set llmBridge.image.tag=1.13.2)
+OLD_FRONTEND=(--set frontend.image.tag=1.21.1)
+NEW_BRIDGE=(--set llmBridge.image.tag=1.13.3)
+NEW_FRONTEND=(--set frontend.image.tag=1.21.2)
+# default_tag <component> — the component's image.tag default in values.yaml.
+default_tag() {
+  awk -v c="$1:" '$0 == c { f = 1 } f && /^    tag:/ { gsub(/"/, "", $2); print $2; exit }' "$CHART/values.yaml"
+}
+# at_or_below <version> <limit> — version sorts at or below limit.
+at_or_below() { [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -n1)" = "$2" ]; }
+
+# 7d. ai.allowedModels: the model ids a chat request may name, as
+# ALLOWED_MODELS on the llm-bridge. Opt-in: empty (the default) emits nothing
+# and the bridge keeps passing through every id its request schema accepts.
+# allowed_models — the value of the llm-bridge's ALLOWED_MODELS, "" if unset.
+allowed_models() {
+  workload Deployment kguardian-llm-bridge | { grep -A1 'name: ALLOWED_MODELS' || true; } | sed -n 's/^ *value: //p'
+}
+MODELS_ON=(--set ai.enabled=true "${NEW_BRIDGE[@]}")
+# Unset renders on the releases that ignore the variable, with none of it.
+render "allowed-models-off" --set ai.enabled=true --set ai.provider=openai --set ai.secret=k \
+  --set ai.model=gpt-4o-mini "${OLD_BRIDGE[@]}" "${OLD_FRONTEND[@]}" && \
+  assert_absent "allowed-models-off" "ALLOWED_MODELS"
+render "allowed-models-off-defaults" && assert_absent "allowed-models-off-defaults" "ALLOWED_MODELS"
+render "allowed-models" "${MODELS_ON[@]}" \
+  --set 'ai.allowedModels={gpt-4o-mini,my-team/llama-3.3-70b}' && {
+  got="$(allowed_models)"
+  [ "$got" = '"gpt-4o-mini,my-team/llama-3.3-70b"' ] || \
+    { echo "FAIL [allowed-models]: ALLOWED_MODELS: got '$got'"; fail=1; }
+  # Only the llm-bridge reads it.
+  got="$(grep -c 'name: ALLOWED_MODELS' <<<"$OUT" || true)"
+  [ "$got" = "1" ] || { echo "FAIL [allowed-models]: expected ALLOWED_MODELS on 1 workload, got $got"; fail=1; }
+}
+# A string is split on commas and line breaks, so one --set value, a
+# comma-separated string and a YAML block scalar all work. Blank pieces are
+# dropped: a trailing comma or newline is not an entry, and a string of
+# nothing but separators is no list at all.
+render "allowed-models-string" "${MODELS_ON[@]}" --set 'ai.allowedModels= gpt-4o-mini ' && {
+  got="$(allowed_models)"
+  [ "$got" = '"gpt-4o-mini"' ] || { echo "FAIL [allowed-models-string]: ALLOWED_MODELS: got '$got'"; fail=1; }
+}
+render "allowed-models-block" "${MODELS_ON[@]}" \
+  --set-json 'ai.allowedModels="gpt-4o-mini\n  my-team/llama-3.3-70b ,@cf/meta/llama-3.1-8b-instruct,\n"' && {
+  got="$(allowed_models)"
+  [ "$got" = '"gpt-4o-mini,my-team/llama-3.3-70b,@cf/meta/llama-3.1-8b-instruct"' ] || \
+    { echo "FAIL [allowed-models-block]: ALLOWED_MODELS: got '$got'"; fail=1; }
+}
+render "allowed-models-blank" "${MODELS_ON[@]}" --set-json 'ai.allowedModels=" ,\n, "' && \
+  assert_absent "allowed-models-blank" "ALLOWED_MODELS"
+render "allowed-models-empty-list" "${MODELS_ON[@]}" --set-json 'ai.allowedModels=[]' && \
+  assert_absent "allowed-models-empty-list" "ALLOWED_MODELS"
+
+# Anything else is refused, not rendered. A number, a boolean, a null or a
+# map used to come out as "123", "true", "<nil>" or "map[a:1]": entries no
+# request can name, so the list silently allowed less than was written, or
+# nothing. An entry holding a separator or a space is the same mistake.
+assert_render_fails "allowed-models-number" "ai.allowedModels" "${MODELS_ON[@]}" \
+  --set-json 'ai.allowedModels=["gpt-4o-mini",123]'
+assert_render_fails "allowed-models-bool" "ai.allowedModels" "${MODELS_ON[@]}" \
+  --set-json 'ai.allowedModels=[true]'
+assert_render_fails "allowed-models-null-entry" "ai.allowedModels" "${MODELS_ON[@]}" \
+  --set-json 'ai.allowedModels=["gpt-4o-mini",null]'
+assert_render_fails "allowed-models-map-entry" "ai.allowedModels" "${MODELS_ON[@]}" \
+  --set-json 'ai.allowedModels=[{"name":"gpt-4o-mini"}]'
+assert_render_fails "allowed-models-map" "ai.allowedModels" "${MODELS_ON[@]}" \
+  --set-json 'ai.allowedModels={"a":1}'
+assert_render_fails "allowed-models-scalar" "ai.allowedModels" "${MODELS_ON[@]}" \
+  --set-json 'ai.allowedModels=123'
+assert_render_fails "allowed-models-empty-entry" "ai.allowedModels" "${MODELS_ON[@]}" \
+  --set-json 'ai.allowedModels=["gpt-4o-mini","  "]'
+assert_render_fails "allowed-models-entry-with-comma" "ai.allowedModels" "${MODELS_ON[@]}" \
+  --set-json 'ai.allowedModels=["gpt-4o-mini,gpt-4o"]'
+assert_render_fails "allowed-models-entry-with-newline" "ai.allowedModels" "${MODELS_ON[@]}" \
+  --set-json 'ai.allowedModels=["gpt-4o-mini\ngpt-4o"]'
+assert_render_fails "allowed-models-entry-with-space" "ai.allowedModels" "${MODELS_ON[@]}" \
+  --set-json 'ai.allowedModels="gpt 4o"'
+# The refusal says which entry and what to write instead.
+err="$(helm template compat "$CHART" "${MODELS_ON[@]}" --set-json 'ai.allowedModels=["gpt-4o-mini",123]' 2>&1 || true)"
+grep -q 'entry 2' <<<"$err" && grep -q 'quote' <<<"$err" || \
+  { echo "FAIL [allowed-models-number]: the error must name the entry and say to quote it"; fail=1; }
+
+# So is a string the llm-bridge would refuse in a request: at most 200
+# characters of letters, digits and . _ : / @ + -, with no "..". Such an entry
+# rendered, and then matched nothing, because no request can carry it. The
+# helper mirrors the bridge's rule (ModelSchema in llm-bridge/src/types).
+long_id="$(printf 'a%.0s' $(seq 1 201))"
+while IFS= read -r json; do
+  assert_render_fails "allowed-models-not-an-id" "is not a model id the llm-bridge accepts" "${MODELS_ON[@]}" \
+    --set-json "ai.allowedModels=$json"
+done <<IDS
+["gpt-4o-mini","gpt-4o!"]
+["a?b"]
+["x..y"]
+["user~model"]
+["mod\u00e8le"]
+["$long_id"]
+"gpt-4o-mini,gpt-4o(prod)"
+IDS
+err="$(helm template compat "$CHART" "${MODELS_ON[@]}" --set-json 'ai.allowedModels=["gpt-4o-mini","gpt-4o!"]' 2>&1 || true)"
+grep -q 'entry 2 ("gpt-4o!")' <<<"$err" || \
+  { echo "FAIL [allowed-models-not-an-id]: the error must name the entry"; fail=1; }
+# Every form the bridge accepts still renders, a leading @ or / included.
+render "allowed-models-id-forms" "${MODELS_ON[@]}" \
+  --set-json "ai.allowedModels=[\"@cf/meta/llama-3.1-8b-instruct\",\"/models/llama-3\",\"us.amazon.nova-pro-v1:0\",\"text-bison@002\",\"${long_id%a}\"]" && \
+  assert_has "allowed-models-id-forms" "name: ALLOWED_MODELS"
+
+# llmBridge.env must not set ALLOWED_MODELS as well: it renders last, so its
+# list would replace the chart's on the llm-bridge while NOTES report the
+# chart's. Without the chart value it can still be set by hand, as before.
+assert_render_fails "allowed-models-env-conflict" "llmBridge.env also sets ALLOWED_MODELS" "${MODELS_ON[@]}" \
+  --set 'ai.allowedModels={gpt-4o-mini}' \
+  --set 'llmBridge.env[0].name=ALLOWED_MODELS' --set 'llmBridge.env[0].value=o3-pro'
+render "allowed-models-env-by-hand" --set ai.enabled=true \
+  --set 'llmBridge.env[0].name=ALLOWED_MODELS' --set 'llmBridge.env[0].value=o3-pro' && {
+  got="$(allowed_models)"
+  [ "$got" = "o3-pro" ] || { echo "FAIL [allowed-models-env-by-hand]: ALLOWED_MODELS: got '$got'"; fail=1; }
+}
+
+# `helm upgrade --reuse-values` from a release that predates the key.
+render "allowed-models-reuse-values" --set ai.enabled=true --set ai.allowedModels=null && \
+  assert_absent "allowed-models-reuse-values" "ALLOWED_MODELS"
+# Inert while the assistant is off, whatever the tag.
+render "allowed-models-without-assistant" --set 'ai.allowedModels={gpt-4o-mini}' "${OLD_BRIDGE[@]}" && \
+  assert_absent "allowed-models-without-assistant" "ALLOWED_MODELS"
+
+# 7e. The list on an llm-bridge that ignores it is refused. llm-bridge v1.13.2
+# and older never read ALLOWED_MODELS, so the list would be written into the
+# Deployment and enforced by nothing. The chart checks the tag it is about to
+# deploy: a version at or below 1.13.2 fails the render, naming the value, the
+# tag and the minimum.
+MODELS=(--set ai.enabled=true --set 'ai.allowedModels={gpt-4o-mini}')
+for tag in 1.13.2 v1.13.2 1.13.2-rc.1 1.13.1 1.12.5 0.9.0; do
+  assert_render_fails "allowed-models-bridge-$tag" "ai.allowedModels is set, but llmBridge.image.tag is $tag" \
+    "${MODELS[@]}" --set-string "llmBridge.image.tag=$tag"
+done
+err="$(helm template compat "$CHART" "${MODELS[@]}" "${OLD_BRIDGE[@]}" 2>&1 || true)"
+grep -q 'llm-bridge image newer than v1.13.2' <<<"$err" || \
+  { echo "FAIL [allowed-models-bridge-1.13.2]: the error must name the image and the minimum version"; fail=1; }
+# A newer version renders. So does a tag that is not a version (latest, a
+# branch or PR build) and an image pinned by digest: the chart cannot tell
+# what those contain, so it does not guess. The frontend's tag is not its
+# business here: the frontend never sees the list.
+for tag in 1.13.3 v1.13.3 1.13.3-rc.1 1.14.0 2.0.0 latest main pr-2051 sha-0a1b2c3; do
+  render "allowed-models-bridge-$tag" "${MODELS[@]}" --set-string "llmBridge.image.tag=$tag" && \
+    assert_has "allowed-models-bridge-$tag" "name: ALLOWED_MODELS"
+done
+render "allowed-models-bridge-digest" "${MODELS[@]}" "${OLD_BRIDGE[@]}" \
+  --set llmBridge.image.sha=sha256:0000000000000000000000000000000000000000000000000000000000000000 && \
+  assert_has "allowed-models-bridge-digest" "name: ALLOWED_MODELS"
+render "allowed-models-old-frontend" "${MODELS[@]}" "${NEW_BRIDGE[@]}" "${OLD_FRONTEND[@]}" && \
+  assert_has "allowed-models-old-frontend" "name: ALLOWED_MODELS"
+# The chart's own default tag, read from values.yaml so that this case follows
+# the default instead of blocking the PR that moves it: refused while the
+# default is still a release that ignores the list, rendered once it is not.
+if at_or_below "$(default_tag llmBridge)" 1.13.2; then
+  assert_render_fails "allowed-models-default-tag" "llmBridge.image.tag is $(default_tag llmBridge)" "${MODELS[@]}"
+else
+  render "allowed-models-default-tag" "${MODELS[@]}" && assert_has "allowed-models-default-tag" "name: ALLOWED_MODELS"
+fi
+
+# NOTES. They print the list, what the chart checked about the image and what
+# it could not, and how to see the list in force. Unset, the block is not
+# printed. Every check here is on a line of that block and nothing looser:
+# other notes are free to talk about models or lists.
+if notes="$(helm install compat "$CHART" -n kg --dry-run=client "${MODELS_ON[@]}" \
+    --set 'ai.allowedModels={gpt-4o-mini,my-team/llama-3.3-70b}' 2>/dev/null)"; then
+  grep -q '^Model allowlist: a chat request may name only gpt-4o-mini, my-team/llama-3.3-70b (ai.allowedModels)\.$' <<<"$notes" || \
+    { echo "FAIL [allowed-models-notes]: NOTES must print the list"; fail=1; }
+  grep -q '^The chart checked the llm-bridge image tag: it is newer than llm-bridge v1.13.2' <<<"$notes" || \
+    { echo "FAIL [allowed-models-notes]: NOTES must say the chart checked the image tag, and the version the list needs"; fail=1; }
+  grep -q "grep 'Models a request may name'" <<<"$notes" || \
+    { echo "FAIL [allowed-models-notes]: NOTES must say how to check the list is in force"; fail=1; }
+else
+  echo "FAIL [allowed-models-notes]: dry-run install failed"; fail=1
+fi
+if notes="$(helm install compat "$CHART" -n kg --dry-run=client "${MODELS[@]}" \
+    --set llmBridge.image.tag=latest 2>/dev/null)"; then
+  grep -q '^The chart could not check the llm-bridge image' <<<"$notes" && \
+    grep -q 'Releases up to llm-bridge v1.13.2 ignore the list' <<<"$notes" || \
+    { echo "FAIL [allowed-models-notes-unchecked]: NOTES must say the image could not be checked, and the version it needs"; fail=1; }
+else
+  echo "FAIL [allowed-models-notes-unchecked]: dry-run install failed"; fail=1
+fi
+if notes="$(helm install compat "$CHART" -n kg --dry-run=client --set ai.enabled=true 2>/dev/null)"; then
+  grep -q "^Model allowlist: \|^Confirm the list is in force\|grep 'Models a request may name'" <<<"$notes" && \
+    { echo "FAIL [allowed-models-notes-off]: NOTES must not print the allowlist block when no list is set"; fail=1; } || true
+else
+  echo "FAIL [allowed-models-notes-off]: dry-run install failed"; fail=1
+fi
+
 # 8. MCP endpoint: enabled with a token emits MCP_ENABLED plus a secretKeyRef.
 render "mcp-enabled" \
   --set ai.enabled=true --set ai.mcp.enabled=true \
@@ -391,6 +586,212 @@ render "mcp-without-assistant" --set ai.mcp.enabled=true && {
   assert_deploys "mcp-without-assistant" 4
   assert_absent  "mcp-without-assistant" "MCP_ENABLED"
 }
+
+# ---------------------------------------------------------------------------
+# Chat route token (ai.chat.auth). One Secret, mounted as CHAT_AUTH_TOKEN on
+# the llm-bridge (which then requires it on /api/chat/stream) and on the
+# frontend (whose /llm-api proxy sends it). Opt-in: unset, neither workload
+# gets the variable and the route takes no token, as before.
+# ---------------------------------------------------------------------------
+
+# assert_chat_token <label> <kind> <name> <secret/key> — the workload's
+# CHAT_AUTH_TOKEN comes from that Secret and key; "" means it has none.
+assert_chat_token() {
+  local block got
+  block="$(workload "$2" "$3" | { grep -A4 'name: CHAT_AUTH_TOKEN' || true; })"
+  got="$(awk '/secretKeyRef:/{getline; sub(/^ *name: /, ""); printf "%s", $0}' <<<"$block")"
+  got="$got$(sed -n 's/^ *key: /\//p' <<<"$block")"
+  [ "$got" = "$4" ] || { echo "FAIL [$1]: $2/$3 CHAT_AUTH_TOKEN: want '$4', got '$got'"; fail=1; }
+}
+
+CHAT_ON=(--set ai.enabled=true --set ai.chat.auth.existingSecret=kguardian-chat-token "${NEW_BRIDGE[@]}" "${NEW_FRONTEND[@]}")
+
+# 8f. Not set: the assistant renders with no chat token, on its own and next
+# to the settings an existing operator already has, on the releases that
+# ignore the variable too.
+render "chat-auth-off" --set ai.enabled=true --set ai.provider=anthropic --set ai.secret=k \
+  --set ai.mcp.enabled=true --set ai.mcp.auth.existingSecret=kguardian-mcp-token \
+  "${OLD_BRIDGE[@]}" "${OLD_FRONTEND[@]}" && {
+  assert_absent "chat-auth-off" "CHAT_AUTH_TOKEN"
+  assert_has    "chat-auth-off" "MCP_AUTH_TOKEN"
+}
+render "chat-auth-off-defaults" && assert_absent "chat-auth-off-defaults" "CHAT_AUTH_TOKEN"
+
+# 8g. Set: both ends read the same Secret and key, and nothing else gets it.
+render "chat-auth" "${CHAT_ON[@]}" && {
+  assert_chat_token "chat-auth" Deployment kguardian-llm-bridge '"kguardian-chat-token"/"token"'
+  assert_chat_token "chat-auth" Deployment kguardian-frontend   '"kguardian-chat-token"/"token"'
+  got="$(grep -c 'name: CHAT_AUTH_TOKEN' <<<"$OUT" || true)"
+  [ "$got" = "2" ] || { echo "FAIL [chat-auth]: expected CHAT_AUTH_TOKEN on 2 workloads, got $got"; fail=1; }
+  assert_deploys "chat-auth" 5
+  # Not optional, for the reason 8b gives for MCP_AUTH_TOKEN: a missing Secret
+  # must stop the pod, not leave the variable unset and the route open. On the
+  # frontend a missing token would be a 401 on every chat, so it fails early too.
+  # Captured, not piped into grep -q, for the pipefail reason given in 5a.
+  for d in kguardian-llm-bridge kguardian-frontend; do
+    entry="$(workload Deployment "$d" | { grep -A5 'name: CHAT_AUTH_TOKEN' || true; })"
+    grep -q 'optional:' <<<"$entry" && \
+      { echo "FAIL [chat-auth]: $d CHAT_AUTH_TOKEN must not be optional"; fail=1; } || true
+  done
+  # A Secret that exists but holds an empty value still starts the pod, and
+  # the bridge reads an empty token as "no auth". CHAT_AUTH_REQUIRED tells it
+  # the operator opted in, so it refuses to start instead. Only the bridge
+  # gets it: a frontend without a token sends none and gets 401s, which is
+  # already closed.
+  bridge_doc="$(workload Deployment kguardian-llm-bridge)"
+  frontend_doc="$(workload Deployment kguardian-frontend)"
+  grep -A1 'name: CHAT_AUTH_REQUIRED' <<<"$bridge_doc" | grep -q 'value: "true"' || \
+    { echo "FAIL [chat-auth]: llm-bridge must get CHAT_AUTH_REQUIRED=true with the token"; fail=1; }
+  grep -q 'CHAT_AUTH_REQUIRED' <<<"$frontend_doc" && \
+    { echo "FAIL [chat-auth]: the frontend must not get CHAT_AUTH_REQUIRED"; fail=1; } || true
+}
+
+# 8h. The legacy llmBridge.enabled flag and a custom key are honoured, and the
+# MCP token stays a separate secret.
+render "chat-auth-custom-key" --set llmBridge.enabled=true "${NEW_BRIDGE[@]}" "${NEW_FRONTEND[@]}" \
+  --set ai.chat.auth.existingSecret=kg-chat --set ai.chat.auth.secretKey=chat \
+  --set ai.mcp.enabled=true --set ai.mcp.auth.existingSecret=kguardian-mcp-token && {
+  assert_chat_token "chat-auth-custom-key" Deployment kguardian-llm-bridge '"kg-chat"/"chat"'
+  assert_chat_token "chat-auth-custom-key" Deployment kguardian-frontend   '"kg-chat"/"chat"'
+  frontend_doc="$(workload Deployment kguardian-frontend)"
+  grep -q 'MCP_AUTH_TOKEN' <<<"$frontend_doc" && \
+    { echo "FAIL [chat-auth-custom-key]: the frontend must not get the MCP token"; fail=1; } || true
+}
+
+# 8i. Whitespace-only counts as unset, as for ai.baseUrl (7b).
+render "chat-auth-whitespace" --set ai.enabled=true --set 'ai.chat.auth.existingSecret=   ' && {
+  assert_absent "chat-auth-whitespace" "CHAT_AUTH_TOKEN"
+}
+
+# 8j. Set while the assistant is off, it is inert: no llm-bridge to check the
+# token, so the frontend must not be handed one either. Whatever the tags.
+render "chat-auth-without-assistant" --set ai.chat.auth.existingSecret=kguardian-chat-token \
+  "${OLD_BRIDGE[@]}" "${OLD_FRONTEND[@]}" && {
+  assert_deploys "chat-auth-without-assistant" 4
+  assert_absent  "chat-auth-without-assistant" "CHAT_AUTH_TOKEN"
+}
+
+# 8k. `helm upgrade --reuse-values` from a release that predates the key hands
+# the templates no ai.chat at all. That must render, and render no token.
+render "chat-auth-reuse-values" --set ai.enabled=true --set ai.chat=null && {
+  assert_deploys "chat-auth-reuse-values" 5
+  assert_absent  "chat-auth-reuse-values" "CHAT_AUTH_TOKEN"
+  assert_absent  "chat-auth-reuse-values" "CHAT_AUTH_REQUIRED"
+}
+
+# 8l. The Secret name and key are quoted. --set hands 123 over as a number,
+# and an unquoted `name: 123` is an integer the API server refuses.
+render "chat-auth-numeric-name" --set ai.enabled=true "${NEW_BRIDGE[@]}" "${NEW_FRONTEND[@]}" \
+  --set ai.chat.auth.existingSecret=123 --set ai.chat.auth.secretKey=456 && {
+  assert_chat_token "chat-auth-numeric-name" Deployment kguardian-llm-bridge '"123"/"456"'
+  assert_chat_token "chat-auth-numeric-name" Deployment kguardian-frontend   '"123"/"456"'
+}
+
+# 8m. llmBridge.env must not carry the variables the chart sets here. Kubernetes
+# keeps the last entry of a duplicated name, so a CHAT_AUTH_TOKEN there would
+# win on the llm-bridge alone and leave the frontend sending the Secret's
+# token to a bridge that wants another one; a CHAT_AUTH_REQUIRED there would
+# undo the fail-closed flag. Refuse both.
+assert_render_fails "chat-auth-env-conflict" "llmBridge.env also sets CHAT_AUTH_TOKEN" "${CHAT_ON[@]}" \
+  --set 'llmBridge.env[0].name=OTHER' --set 'llmBridge.env[0].value=x' \
+  --set 'llmBridge.env[1].name=CHAT_AUTH_TOKEN' --set 'llmBridge.env[1].value=other-token'
+assert_render_fails "chat-auth-env-conflict-required" "llmBridge.env also sets CHAT_AUTH_REQUIRED" "${CHAT_ON[@]}" \
+  --set 'llmBridge.env[0].name=CHAT_AUTH_REQUIRED' --set-string 'llmBridge.env[0].value=false'
+# Other extra env is untouched, and without the chart value the variable can
+# still be set by hand through llmBridge.env, as before.
+render "chat-auth-env-other" "${CHAT_ON[@]}" \
+  --set 'llmBridge.env[0].name=LOG_LEVEL' --set 'llmBridge.env[0].value=debug' && {
+  assert_has "chat-auth-env-other" "name: LOG_LEVEL"
+  assert_chat_token "chat-auth-env-other" Deployment kguardian-llm-bridge '"kguardian-chat-token"/"token"'
+}
+render "chat-auth-env-by-hand" --set ai.enabled=true \
+  --set 'llmBridge.env[0].name=CHAT_AUTH_TOKEN' --set 'llmBridge.env[0].value=by-hand' && {
+  got="$(grep -c 'name: CHAT_AUTH_TOKEN' <<<"$OUT" || true)"
+  [ "$got" = "1" ] || { echo "FAIL [chat-auth-env-by-hand]: expected the one llmBridge.env entry, got $got"; fail=1; }
+  assert_absent "chat-auth-env-by-hand" "CHAT_AUTH_REQUIRED"
+}
+
+# 8o. The token on images that ignore it is refused. llm-bridge v1.13.2 and
+# older never read CHAT_AUTH_TOKEN, so the route would stay open with the
+# Secret mounted; frontend v1.21.1 and older never send it, so the assistant
+# would get 401s. The chart checks the two tags it is about to deploy and
+# fails the render on a version at or below those, naming the value, the tag
+# and the minimum. Either image alone is enough to refuse.
+CHAT=(--set ai.enabled=true --set ai.chat.auth.existingSecret=kguardian-chat-token)
+for tag in 1.13.2 v1.13.2 1.13.2-rc.1 1.12.5; do
+  assert_render_fails "chat-auth-bridge-$tag" "ai.chat.auth.existingSecret is set, but llmBridge.image.tag is $tag" \
+    "${CHAT[@]}" "${NEW_FRONTEND[@]}" --set-string "llmBridge.image.tag=$tag"
+done
+for tag in 1.21.1 v1.21.1 1.21.1-rc.1 1.20.8; do
+  assert_render_fails "chat-auth-frontend-$tag" "ai.chat.auth.existingSecret is set, but frontend.image.tag is $tag" \
+    "${CHAT[@]}" "${NEW_BRIDGE[@]}" --set-string "frontend.image.tag=$tag"
+done
+err="$(helm template compat "$CHART" "${CHAT[@]}" "${OLD_BRIDGE[@]}" "${NEW_FRONTEND[@]}" 2>&1 || true)"
+grep -q 'llm-bridge image newer than v1.13.2' <<<"$err" || \
+  { echo "FAIL [chat-auth-bridge-1.13.2]: the error must name the image and the minimum version"; fail=1; }
+err="$(helm template compat "$CHART" "${CHAT[@]}" "${NEW_BRIDGE[@]}" "${OLD_FRONTEND[@]}" 2>&1 || true)"
+grep -q 'frontend image newer than v1.21.1' <<<"$err" || \
+  { echo "FAIL [chat-auth-frontend-1.21.1]: the error must name the image and the minimum version"; fail=1; }
+# Newer versions render. So does a tag that is not a version, and an image
+# pinned by digest: the chart cannot tell what those contain.
+for tags in "1.13.3 1.21.2" "v1.14.0 v1.22.0" "1.13.3-rc.1 1.21.2-rc.1" "2.0.0 2.0.0" "latest latest" "pr-2051 pr-2051" "main 1.21.2" "1.13.3 sha-0a1b2c3"; do
+  render "chat-auth-tags-${tags// /+}" "${CHAT[@]}" \
+    --set-string "llmBridge.image.tag=${tags% *}" --set-string "frontend.image.tag=${tags#* }" && {
+    got="$(grep -c 'name: CHAT_AUTH_TOKEN' <<<"$OUT" || true)"
+    [ "$got" = "2" ] || { echo "FAIL [chat-auth-tags-${tags// /+}]: expected CHAT_AUTH_TOKEN on 2 workloads, got $got"; fail=1; }
+  }
+done
+ZERO_DIGEST=sha256:0000000000000000000000000000000000000000000000000000000000000000
+render "chat-auth-digests" "${CHAT[@]}" "${OLD_BRIDGE[@]}" "${OLD_FRONTEND[@]}" \
+  --set llmBridge.image.sha=$ZERO_DIGEST --set frontend.image.sha=$ZERO_DIGEST && {
+  got="$(grep -c 'name: CHAT_AUTH_TOKEN' <<<"$OUT" || true)"
+  [ "$got" = "2" ] || { echo "FAIL [chat-auth-digests]: expected CHAT_AUTH_TOKEN on 2 workloads, got $got"; fail=1; }
+}
+# The chart's own default tags, read from values.yaml so that this case follows
+# the defaults instead of blocking the PR that moves them: refused while
+# either default is still a release that ignores the token, rendered once
+# neither is.
+if at_or_below "$(default_tag llmBridge)" 1.13.2 || at_or_below "$(default_tag frontend)" 1.21.1; then
+  assert_render_fails "chat-auth-default-tags" "ai.chat.auth.existingSecret is set, but" "${CHAT[@]}"
+else
+  render "chat-auth-default-tags" "${CHAT[@]}" && assert_has "chat-auth-default-tags" "name: CHAT_AUTH_TOKEN"
+fi
+
+# 8n. NOTES. They name the Secret, say what the chart checked about the two
+# images and what it could not, and how to see the route take the token.
+# Unset, the block is not printed. Every check here is on a line of that
+# block and nothing looser: "chat route" on its own is also how a note about
+# who can reach the llm-bridge describes it, with or without a token.
+if notes="$(helm install compat "$CHART" -n kg --dry-run=client "${CHAT_ON[@]}" 2>/dev/null)"; then
+  grep -q '^Chat route: the bearer token in Secret "kguardian-chat-token" is mounted on llm-bridge and the frontend\.$' <<<"$notes" || \
+    { echo "FAIL [chat-auth-notes]: NOTES must name the Secret"; fail=1; }
+  grep -q '^The chart checked both image tags: they are newer than llm-bridge v1.13.2 and frontend v1.21.1' <<<"$notes" || \
+    { echo "FAIL [chat-auth-notes]: NOTES must say the chart checked the image tags, and the versions the token needs"; fail=1; }
+  # Reaching the route and using it are different things, and another note
+  # may say who can reach it: this one must say what a caller without the
+  # token gets.
+  grep -q 'a request without the token gets a 401' <<<"$notes" || \
+    { echo "FAIL [chat-auth-notes]: NOTES must say what a request without the token gets"; fail=1; }
+  grep -q "grep 'Chat endpoint'" <<<"$notes" || \
+    { echo "FAIL [chat-auth-notes]: NOTES must say how to check the route takes the token"; fail=1; }
+else
+  echo "FAIL [chat-auth-notes]: dry-run install failed"; fail=1
+fi
+if notes="$(helm install compat "$CHART" -n kg --dry-run=client "${CHAT[@]}" "${NEW_FRONTEND[@]}" \
+    --set llmBridge.image.tag=latest 2>/dev/null)"; then
+  grep -q '^The chart could not check the llm-bridge image' <<<"$notes" && \
+    grep -q 'Releases up to llm-bridge v1.13.2 and frontend v1.21.1' <<<"$notes" && \
+    grep -q 'an llm-bridge that old leaves the route OPEN' <<<"$notes" || \
+    { echo "FAIL [chat-auth-notes-unchecked]: NOTES must say the image could not be checked, the version it needs and that an older one leaves the route open"; fail=1; }
+else
+  echo "FAIL [chat-auth-notes-unchecked]: dry-run install failed"; fail=1
+fi
+if notes="$(helm install compat "$CHART" -n kg --dry-run=client --set ai.enabled=true 2>/dev/null)"; then
+  grep -q "^Chat route: the bearer token in Secret\|^Confirm the route takes the token\|grep 'Chat endpoint'" <<<"$notes" && \
+    { echo "FAIL [chat-auth-notes-off]: NOTES must not print the chat token block when no Secret is named"; fail=1; } || true
+else
+  echo "FAIL [chat-auth-notes-off]: dry-run install failed"; fail=1
+fi
 
 # 9. GitOps inputs: values a kustomize/Argo CD consumer would otherwise have to
 # patch into the rendered output. Each defaults to today's behaviour, so an
@@ -1322,6 +1723,190 @@ assert_render_fails "node-catalog-schema-selinux" "nodeCatalog/worker/seLinuxOpt
   "${NC_ON[@]}" --set nodeCatalog.worker.seLinuxOptions.type=spc_t
 assert_render_fails "node-catalog-schema-unknown-key" "nodeCatalog" \
   --set nodeCatalog.enable=true
+
+# 18. llm-bridge ingress NetworkPolicy (llmBridge.networkPolicy). Off by
+# default, so an install that never sets it renders no policy for llm-bridge,
+# with the assistant on or off.
+render "llm-netpol-default-off" --set ai.enabled=true && {
+  [ -z "$(workload NetworkPolicy kguardian-llm-bridge)" ] || \
+    { echo "FAIL [llm-netpol-default-off]: no llm-bridge NetworkPolicy unless llmBridge.networkPolicy.enabled"; fail=1; }
+  assert_absent "llm-netpol-default-off" "^kind: NetworkPolicy"
+}
+# 18a. On: the spec is compared whole, comments aside, so a peer, port or
+# policy type nobody meant to add cannot ride along unnoticed (an extra
+# `- podSelector: {}` beside the frontend would open llm-bridge to every pod
+# in the namespace). It selects the llm-bridge pods, is ingress-only, and its
+# one rule admits the frontend, the one in-cluster caller, on the http port.
+# netpol_spec <doc>: the policy's spec with comment lines dropped.
+netpol_spec() { sed -n '/^spec:/,$p' <<<"$1" | grep -v '^ *#'; }
+# assert_netpol_spec <label> <doc> <expected spec>
+assert_netpol_spec() {
+  [ "$(netpol_spec "$2")" = "$3" ] || {
+    echo "FAIL [$1]: the llm-bridge NetworkPolicy spec is not exactly the expected one:"
+    # `|| true`: diff exits 1 on a difference, which under `set -e` would end
+    # the run here, before the remaining checks and the summary.
+    diff <(echo "$3") <(netpol_spec "$2") | head -20 || true; fail=1; }
+}
+LLM_NP_ON=(--set ai.enabled=true --set llmBridge.networkPolicy.enabled=true)
+LLM_NP_FRONTEND_ONLY='spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: kguardian-llm-bridge
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: kguardian-frontend
+      ports:
+        - port: http
+          protocol: TCP'
+render "llm-netpol-on" "${LLM_NP_ON[@]}" && {
+  np="$(workload NetworkPolicy kguardian-llm-bridge)"
+  [ -n "$np" ] || { echo "FAIL [llm-netpol-on]: llm-bridge NetworkPolicy did not render"; fail=1; }
+  assert_netpol_spec "llm-netpol-on" "$np" "$LLM_NP_FRONTEND_ONLY"
+  # The policy must land where the Deployment does: neither carries a namespace.
+  if grep -q '^  namespace:' <<<"$np" || workload Deployment kguardian-llm-bridge | grep -q '^  namespace:'; then
+    echo "FAIL [llm-netpol-on]: the policy and the llm-bridge Deployment must share the release namespace"; fail=1
+  fi
+}
+# 18b. allowFrom peers (an ingress controller, a scraper) are a second rule on
+# the same port, passed through as written, and the only addition.
+render "llm-netpol-allow-from" "${LLM_NP_ON[@]}" --set-json \
+  'llmBridge.networkPolicy.allowFrom=[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"ingress-nginx"}},"podSelector":{"matchLabels":{"app.kubernetes.io/name":"ingress-nginx"}}}]' && {
+  assert_netpol_spec "llm-netpol-allow-from" "$(workload NetworkPolicy kguardian-llm-bridge)" "$LLM_NP_FRONTEND_ONLY
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ingress-nginx
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: ingress-nginx
+      ports:
+        - port: http
+          protocol: TCP"
+}
+# 18c. Inert while the assistant is off (no llm-bridge to protect), and it
+# leaves the broker's own policy alone when both are on.
+render "llm-netpol-without-assistant" --set llmBridge.networkPolicy.enabled=true && {
+  assert_deploys "llm-netpol-without-assistant" 4
+  assert_absent  "llm-netpol-without-assistant" "^kind: NetworkPolicy"
+}
+render "llm-netpol-with-broker-netpol" "${LLM_NP_ON[@]}" --set broker.networkPolicy.enabled=true \
+  --set 'broker.networkPolicy.allowedNodeCIDRs={10.0.0.0/16}' && {
+  [ "$(grep -c '^kind: NetworkPolicy' <<<"$OUT")" = "2" ] || \
+    { echo "FAIL [llm-netpol-with-broker-netpol]: expected the broker and llm-bridge policies"; fail=1; }
+  workload NetworkPolicy kguardian-broker | grep -q 'app.kubernetes.io/name: kguardian-llm-bridge' || \
+    { echo "FAIL [llm-netpol-with-broker-netpol]: the broker policy must still admit llm-bridge"; fail=1; }
+}
+# 18d. `helm upgrade --reuse-values` from a release before
+# llmBridge.networkPolicy existed renders the new templates over values with
+# no such block. Simulated, as for nodeCatalog above, with a copy of the chart
+# whose values.yaml has it removed: the assistant must render as it does from
+# the full chart, NOTES must render, and the policy can still be turned on.
+mkdir -p "$PRE/llm-netpol"
+cp -R "$CHART" "$PRE/llm-netpol/kguardian"
+awk '/^llmBridge:/ { lb = 1 }
+     lb && /^[a-zA-Z]/ && !/^llmBridge:/ { lb = 0 }
+     lb && /^  networkPolicy:$/ { skip = 1; next }
+     skip && /^  [a-zA-Z]/ { skip = 0 }
+     !skip' "$CHART/values.yaml" > "$PRE/llm-netpol/kguardian/values.yaml"
+if awk '/^llmBridge:/ { lb = 1; next } lb && /^[a-zA-Z]/ { lb = 0 } lb' "$PRE/llm-netpol/kguardian/values.yaml" \
+  | grep -qE '^  networkPolicy:|^    allowFrom:'; then
+  echo "FAIL [llm-netpol-reuse-values]: could not strip the llmBridge.networkPolicy defaults"; fail=1
+fi
+want="$(helm template compat "$CHART" --set ai.enabled=true --set database.password=cmp 2>&1)"
+got="$(helm template compat "$PRE/llm-netpol/kguardian" --set ai.enabled=true --set database.password=cmp 2>&1)" || \
+  { echo "FAIL [llm-netpol-reuse-values]: render failed: ${got:0:300}"; fail=1; }
+[ "$got" = "$want" ] || {
+  echo "FAIL [llm-netpol-reuse-values]: output differs from a full install:"
+  # `|| true`, as in assert_netpol_spec: without it diff's exit status (or
+  # 141 when head closes the pipe) ends the run before the summary.
+  diff <(echo "$want") <(echo "$got") | head -20 || true; fail=1; }
+if notes="$(helm install compat "$PRE/llm-netpol/kguardian" --dry-run=client --set ai.enabled=true 2>&1)"; then
+  grep -q "Ingress: no chart NetworkPolicy" <<<"$notes" || \
+    { echo "FAIL [llm-netpol-reuse-values]: NOTES must say llm-bridge has no chart NetworkPolicy"; fail=1; }
+else
+  echo "FAIL [llm-netpol-reuse-values]: dry-run install failed: ${notes:0:300}"; fail=1
+fi
+if OUT="$(helm template compat "$PRE/llm-netpol/kguardian" "${LLM_NP_ON[@]}" 2>&1)"; then
+  assert_netpol_spec "llm-netpol-reuse-values" "$(workload NetworkPolicy kguardian-llm-bridge)" "$LLM_NP_FRONTEND_ONLY"
+else
+  echo "FAIL [llm-netpol-reuse-values]: render with the policy on failed: ${OUT:0:300}"; fail=1
+fi
+# 18e. NOTES names the policy when it is on and says it is not airtight (the
+# pod's own node is always admitted), and how to get it when it is off.
+if notes="$(helm install compat "$CHART" --dry-run=client "${LLM_NP_ON[@]}" 2>/dev/null)"; then
+  grep -q 'Ingress: NetworkPolicy "kguardian-llm-bridge" admits the UI pods\.$' <<<"$notes" || \
+    { echo "FAIL [llm-netpol-notes-on]: NOTES must name the llm-bridge NetworkPolicy and its peers"; fail=1; }
+  grep -q "It is not airtight" <<<"$notes" || \
+    { echo "FAIL [llm-netpol-notes-on]: NOTES must say the policy is not airtight"; fail=1; }
+  if grep -q "admits only" <<<"$notes"; then
+    echo "FAIL [llm-netpol-notes-on]: NOTES must not claim the policy admits only the UI pods"; fail=1
+  fi
+else
+  echo "FAIL [llm-netpol-notes-on]: dry-run install failed"; fail=1
+fi
+if notes="$(helm install compat "$CHART" --dry-run=client --set ai.enabled=true 2>/dev/null)"; then
+  grep -q "llmBridge.networkPolicy.enabled=true" <<<"$notes" || \
+    { echo "FAIL [llm-netpol-notes-off]: NOTES must say how to restrict llm-bridge ingress"; fail=1; }
+  if grep -q "admit only" <<<"$notes"; then
+    echo "FAIL [llm-netpol-notes-off]: NOTES must not promise the policy admits only the UI pods"; fail=1
+  fi
+else
+  echo "FAIL [llm-netpol-notes-off]: dry-run install failed"; fail=1
+fi
+
+# A listed peer can be an ipBlock, which is not a pod at all: the line counts
+# the peers and says nothing about where they sit.
+if notes="$(helm install compat "$CHART" --dry-run=client "${LLM_NP_ON[@]}" --set-json \
+  'llmBridge.networkPolicy.allowFrom=[{"ipBlock":{"cidr":"192.0.2.0/24"}}]' 2>/dev/null)"; then
+  grep -q 'admits the UI pods and the 1 peer(s) listed in llmBridge.networkPolicy.allowFrom\.$' <<<"$notes" || \
+    { echo "FAIL [llm-netpol-notes-ipblock]: NOTES must count the allowFrom peers"; fail=1; }
+  if grep -q "from the pod network" <<<"$notes"; then
+    echo "FAIL [llm-netpol-notes-ipblock]: NOTES must not describe an ipBlock peer as on the pod network"; fail=1
+  fi
+else
+  echo "FAIL [llm-netpol-notes-ipblock]: dry-run install failed"; fail=1
+fi
+
+# 18f. An unauthenticated MCP endpoint: NOTES must not tell the operator to put
+# a NetworkPolicy in front of llm-bridge when the chart's is already on (it
+# says who can still read /mcp instead), and with it off must name the value.
+MCP_OPEN=(--set ai.enabled=true --set ai.mcp.enabled=true --set ai.mcp.auth.allowUnauthenticated=true)
+if notes="$(helm install compat "$CHART" --dry-run=client "${MCP_OPEN[@]}" --set llmBridge.networkPolicy.enabled=true 2>/dev/null)"; then
+  if grep -q "NetworkPolicy in front of llm-bridge" <<<"$notes"; then
+    echo "FAIL [llm-netpol-notes-mcp-on]: NOTES asks for a NetworkPolicy that is already on"; fail=1
+  fi
+  grep -q "Every peer the llm-bridge NetworkPolicy admits" <<<"$notes" && grep -q "from /mcp without a token" <<<"$notes" || \
+    { echo "FAIL [llm-netpol-notes-mcp-on]: NOTES must say who can still read /mcp without a token"; fail=1; }
+else
+  echo "FAIL [llm-netpol-notes-mcp-on]: dry-run install failed"; fail=1
+fi
+if notes="$(helm install compat "$CHART" --dry-run=client "${MCP_OPEN[@]}" 2>/dev/null)"; then
+  grep -q "NetworkPolicy in front of llm-bridge (llmBridge.networkPolicy.enabled=true)" <<<"$notes" || \
+    { echo "FAIL [llm-netpol-notes-mcp-off]: NOTES must name llmBridge.networkPolicy.enabled for an open /mcp"; fail=1; }
+else
+  echo "FAIL [llm-netpol-notes-mcp-off]: dry-run install failed"; fail=1
+fi
+
+# 19. NOTES says so when the broker API is unauthenticated (the default), with
+# the values that turn auth on, and stays quiet once it is on.
+if notes="$(helm install compat "$CHART" --dry-run=client 2>/dev/null)"; then
+  grep -q "Broker API auth: OFF" <<<"$notes" && grep -q -- "--set broker.auth.enabled=true" <<<"$notes" || \
+    { echo "FAIL [broker-auth-notes-off]: NOTES must say the broker API is unauthenticated and how to turn auth on"; fail=1; }
+else
+  echo "FAIL [broker-auth-notes-off]: dry-run install failed"; fail=1
+fi
+if notes="$(helm install compat "$CHART" --dry-run=client \
+  --set broker.auth.enabled=true --set broker.auth.existingSecret=kg-broker-token 2>/dev/null)"; then
+  if grep -q "Broker API auth: OFF" <<<"$notes"; then
+    echo "FAIL [broker-auth-notes-on]: no unauthenticated-broker notice once broker.auth is enabled"; fail=1
+  fi
+else
+  echo "FAIL [broker-auth-notes-on]: dry-run install failed"; fail=1
+fi
 
 if [ "$fail" -ne 0 ]; then
   echo "G4 values-compatibility check FAILED"

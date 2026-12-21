@@ -33,7 +33,7 @@ export const useCiliumPolicyEditor = ({ pod, isOpen, sources }: UseCiliumPolicyE
     if (isOpen && pod && currentPodId !== lastGeneratedPodId.current) {
       lastGeneratedPodId.current = currentPodId;
       setIsLoading(true);
-      generateCiliumNetworkPolicy(pod, sources)
+      generateCiliumNetworkPolicy(pod, sources, { selectorNotes: true })
         .then((generatedPolicy) => {
           setCiliumPolicy(generatedPolicy);
         })

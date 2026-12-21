@@ -28,7 +28,7 @@ export const useNetworkPolicyEditor = ({ pod, isOpen, sources }: UseNetworkPolic
     if (isOpen && pod && currentPodId !== lastGeneratedPodId.current) {
       lastGeneratedPodId.current = currentPodId;
       setIsLoading(true);
-      generateNetworkPolicy(pod, sources)
+      generateNetworkPolicy(pod, sources, { selectorNotes: true })
         .then((generatedPolicy) => {
           setPolicy(generatedPolicy);
         })

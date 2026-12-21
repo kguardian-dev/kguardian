@@ -2,7 +2,8 @@ import { timingSafeEqual } from "node:crypto";
 import type { NextFunction, Request, RequestHandler, Response } from "express";
 
 /**
- * Optional bearer-token auth for the MCP endpoint.
+ * Optional bearer-token auth for the MCP endpoint and, with its own token,
+ * the chat route (index.ts).
  *
  * Ported from the Broker's `broker/src/auth.rs` so both services behave the
  * same way an operator expects: unset token means no auth (the endpoint is a
@@ -10,7 +11,7 @@ import type { NextFunction, Request, RequestHandler, Response } from "express";
  * carry `Authorization: Bearer <token>` or get a 401.
  *
  * Unlike the Broker there is no probe exemption to carve out — /health lives
- * outside this router, so kubelet never reaches the bearer check.
+ * outside both guarded routes, so kubelet never reaches the bearer check.
  */
 
 /**
@@ -74,8 +75,11 @@ export function bearerTokenFrom(header: string | undefined): string | null {
  *
  * The 401 body is deliberately uninformative — it says a bearer token is
  * required, never whether one was supplied, malformed, or merely wrong.
+ *
+ * `realm` names the protected route in the WWW-Authenticate challenge. The
+ * MCP endpoint and the chat route take different tokens, so each gets its own.
  */
-export function requireBearer(expected: string | null): RequestHandler {
+export function requireBearer(expected: string | null, realm = "kguardian-mcp"): RequestHandler {
   return (req: Request, res: Response, next: NextFunction): void => {
     if (expected === null) {
       next();
@@ -88,7 +92,7 @@ export function requireBearer(expected: string | null): RequestHandler {
     }
     // WWW-Authenticate tells a spec-compliant MCP client which scheme to use
     // instead of leaving it to guess from a bare 401.
-    res.setHeader("WWW-Authenticate", 'Bearer realm="kguardian-mcp"');
+    res.setHeader("WWW-Authenticate", `Bearer realm="${realm}"`);
     res.status(401).json({ error: "Unauthorized", details: "A bearer token is required for this endpoint" });
   };
 }

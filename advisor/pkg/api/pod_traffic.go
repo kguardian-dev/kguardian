@@ -2,8 +2,10 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"time"
@@ -63,6 +65,15 @@ type PodDetail struct {
 	NodeName     string `yaml:"node_name,omitempty" json:"node_name,omitempty"`
 	WorkloadName string `yaml:"workload_name,omitempty" json:"workload_name,omitempty"`
 	IsDead       bool   `yaml:"is_dead,omitempty" json:"is_dead,omitempty"`
+	// WorkloadKind is the kind of the top-level controller that owns the pod
+	// (Deployment, StatefulSet, DaemonSet, CronJob, ...), beside WorkloadName.
+	// Empty for a bare pod or a row written by an older controller.
+	WorkloadKind string `yaml:"workload_kind,omitempty" json:"workload_kind,omitempty"`
+	// WorkloadSelectorLabels is the owning workload's spec.selector.matchLabels,
+	// which the controller stores for Deployment, StatefulSet and DaemonSet
+	// pods. Nil for any other pod, and for a stored value that is not a
+	// non-empty map of strings (see SelectorLabels).
+	WorkloadSelectorLabels SelectorLabels `yaml:"workload_selector_labels,omitempty" json:"workload_selector_labels,omitempty"`
 	// HostNetwork mirrors pod_details.host_network: true when the pod runs
 	// with spec.hostNetwork (its IP is the node IP), false for a normal
 	// pod-network pod, nil when the broker does not know (row written by an
@@ -78,6 +89,34 @@ type PodDetail struct {
 	// older broker or a manifest without status.startTime); an unknown start
 	// is never excluded by the start-time guard.
 	StartedAt string `yaml:"started_at,omitempty" json:"started_at,omitempty"`
+}
+
+// SelectorLabels is pod_details.workload_selector_labels as the broker serves
+// it.
+type SelectorLabels map[string]string
+
+// UnmarshalJSON accepts a non-empty JSON object whose values are all strings
+// and reads anything else (null, an array, an object with a non-string
+// value) as no selector. The column is free-form JSON on the broker, so one
+// malformed record must not fail the decode of the whole /pod/info listing;
+// and a selector is used whole or not at all, because dropping the entries
+// that do not parse would leave one that matches more pods.
+func (l *SelectorLabels) UnmarshalJSON(b []byte) error {
+	*l = nil
+	var raw map[string]interface{}
+	if err := json.Unmarshal(b, &raw); err != nil || len(raw) == 0 {
+		return nil
+	}
+	labels := make(SelectorLabels, len(raw))
+	for k, v := range raw {
+		s, ok := v.(string)
+		if !ok {
+			return nil
+		}
+		labels[k] = s
+	}
+	*l = labels
+	return nil
 }
 
 type SvcDetail struct {
@@ -102,18 +141,77 @@ var BrokerBaseURL = "http://127.0.0.1:9090"
 // BROKER_AUTH_TOKEN or --broker-token-file (see cmd/root.go).
 var BrokerAuthToken = ""
 
-// maxBrokerResponseBytes caps the broker response body read (10 MB) so a
-// long-lived `serve` process can't be OOM'd by an oversized/hostile response.
+// maxBrokerResponseBytes bounds a broker response body (10 MiB) so an
+// oversized or hostile response cannot exhaust memory. A longer body is
+// refused with ErrResponseTooLarge (see limitBody), never cut off at the
+// bound and parsed.
 const maxBrokerResponseBytes = 10 * 1024 * 1024
+
+// GET /pod/traffic/{name} gets its own bound, sized from what the broker can
+// return for one pod rather than chosen independently of it.
+//
+// A broker from brokerPerPodCeilingSince on returns at most
+// brokerPerPodTrafficRowCeiling rows, newest first. A typical row is about
+// 600 B of JSON, so a pod at the ceiling is over maxBrokerResponseBytes
+// (TestGetPodTraffic_AtBrokerRowCeiling serves that response); under the
+// shared bound such a pod got no policy at all. A row with every name,
+// address and timestamp at its maximum width is under
+// maxPodTrafficRowJSONBytes (TestPodTrafficRowBound builds that row), so the
+// product below holds any response such a broker can produce. An older
+// broker has no per-pod ceiling and can send more than that.
+const (
+	// brokerPerPodTrafficRowCeiling mirrors PER_POD_TRAFFIC_ROW_CEILING in
+	// broker/src/get.rs. TestRowCeilingMatchesTheBroker fails when the two
+	// differ.
+	brokerPerPodTrafficRowCeiling = 20_000
+	// brokerPerPodCeilingSince is the first broker release with the ceiling.
+	brokerPerPodCeilingSince   = "v1.13.1"
+	maxPodTrafficRowJSONBytes  = 2048
+	maxPodTrafficResponseBytes = brokerPerPodTrafficRowCeiling * maxPodTrafficRowJSONBytes
+)
 
 // brokerHTTPClient bounds every broker call with a timeout so a hung broker
 // can't pin a goroutine until the serve WriteTimeout fires.
 var brokerHTTPClient = &http.Client{Timeout: 30 * time.Second}
 
+// podTrafficTimeout bounds one GET /pod/traffic/{name}, body included.
+// brokerHTTPClient's 30 s is sized for small answers: within it the 12 MB of
+// a pod at the row ceiling has to arrive at about 400 KB/s, which a
+// port-forward does not always manage. Five minutes lets that body arrive at
+// about 41 KB/s, and a body of the full maxPodTrafficResponseBytes at about
+// 137 KB/s.
+const podTrafficTimeout = 5 * time.Minute
+
+// podTrafficHTTPClient is the client for the per-pod traffic read. Only the
+// body gets the longer podTrafficTimeout: the broker still has to start
+// answering within brokerHTTPClient's timeout, so one that hangs is given up
+// on as soon as it was before.
+var podTrafficHTTPClient = &http.Client{
+	Timeout:   podTrafficTimeout,
+	Transport: headerTimeoutTransport(brokerHTTPClient.Timeout),
+}
+
+// headerTimeoutTransport is the default transport with a limit on the wait
+// for response headers.
+func headerTimeoutTransport(d time.Duration) http.RoundTripper {
+	base, ok := http.DefaultTransport.(*http.Transport)
+	if !ok {
+		return http.DefaultTransport
+	}
+	t := base.Clone()
+	t.ResponseHeaderTimeout = d
+	return t
+}
+
 // brokerGet performs an authenticated, timeout-bounded GET against the broker.
 // path is the URL path (already escaped by the caller) appended to
 // BrokerBaseURL. Callers are responsible for closing the returned body.
 func brokerGet(path string) (*http.Response, error) {
+	return brokerGetWith(brokerHTTPClient, path)
+}
+
+// brokerGetWith is brokerGet through the given client.
+func brokerGetWith(client *http.Client, path string) (*http.Response, error) {
 	req, err := http.NewRequest(http.MethodGet, BrokerBaseURL+path, nil)
 	if err != nil {
 		return nil, err
@@ -121,7 +219,7 @@ func brokerGet(path string) (*http.Response, error) {
 	if BrokerAuthToken != "" {
 		req.Header.Set("Authorization", "Bearer "+BrokerAuthToken)
 	}
-	resp, err := brokerHTTPClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -185,7 +283,7 @@ func GetSvcSpec(svcIP string) (*SvcDetail, error) {
 func getRealPodTraffic(podName string) ([]PodTraffic, error) {
 	// PathEscape the caller-supplied name so a value containing '/', '?', '#'
 	// or control chars can't manipulate the broker request path/query.
-	resp, err := brokerGet("/pod/traffic/" + url.PathEscape(podName))
+	resp, err := brokerGetWith(podTrafficHTTPClient, "/pod/traffic/"+url.PathEscape(podName))
 	if err != nil {
 		log.Error().Err(err).Msg("GetPodTraffic: Error making GET request")
 		return nil, err
@@ -201,8 +299,22 @@ func getRealPodTraffic(podName string) ([]PodTraffic, error) {
 	}
 	var podTraffic []PodTraffic
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBrokerResponseBytes))
+	body, err := io.ReadAll(limitBody(resp.Body, maxPodTrafficResponseBytes))
 	if err != nil {
+		var netErr net.Error
+		switch {
+		case errors.Is(err, ErrResponseTooLarge):
+			// Never build a policy from part of the rows. The one known
+			// way past the bound is a broker with no per-pod ceiling, so
+			// that is the remedy named; which side is older is not
+			// something this read can tell.
+			err = fmt.Errorf("GetPodTraffic: pod %q: %w, so no policy is generated for this pod. A broker at %s or newer returns at most %d rows for one pod, which fits within this limit; if the broker is older than that, upgrade it",
+				podName, err, brokerPerPodCeilingSince, brokerPerPodTrafficRowCeiling)
+		case errors.As(err, &netErr) && netErr.Timeout():
+			// ReadAll hands back what arrived before the deadline.
+			err = fmt.Errorf("GetPodTraffic: pod %q: the broker's response did not finish within %s (%d bytes had arrived): %w",
+				podName, podTrafficHTTPClient.Timeout, len(body), err)
+		}
 		log.Error().Err(err).Msg("GetPodTraffic: Error reading response body")
 		return nil, err
 	}
@@ -216,6 +328,16 @@ func getRealPodTraffic(podName string) ([]PodTraffic, error) {
 	// If no pod traffic is found, return err
 	if len(podTraffic) == 0 {
 		return nil, fmt.Errorf("GetPodTraffic: No pod traffic found in database")
+	}
+
+	// Exactly the ceiling is what a broker with the ceiling returns for a
+	// pod that has more rows: the rest are older flows the policy will not
+	// allow. That is the broker's doing, not a read error, but the operator
+	// has to know before enforcing the result. More rows than the ceiling
+	// came from a broker without one, whole, so there is nothing to report.
+	if len(podTraffic) == brokerPerPodTrafficRowCeiling {
+		log.Warn().Msgf("GetPodTraffic: pod %s returned exactly %d traffic rows, the most a broker at %s or newer returns for one pod (the newest ones). If the pod has more, flows seen only in older rows are missing from the generated policy: review it before enforcing",
+			podName, brokerPerPodTrafficRowCeiling, brokerPerPodCeilingSince)
 	}
 
 	return podTraffic, nil
@@ -243,7 +365,7 @@ func getRealPodSpec(ip string) (*PodDetail, error) {
 	var details *PodDetail
 
 	// Parse the JSON response and unmarshal it into the Go struct.
-	if err := json.NewDecoder(io.LimitReader(resp.Body, maxBrokerResponseBytes)).Decode(&details); err != nil {
+	if err := json.NewDecoder(limitBody(resp.Body, maxBrokerResponseBytes)).Decode(&details); err != nil {
 		log.Error().Err(err).Msg("Error decoding JSON")
 		return nil, err
 	}
@@ -274,7 +396,7 @@ func getRealPods() ([]PodDetail, error) {
 		return nil, fmt.Errorf("GetPods: received non-OK HTTP status code: %v", resp.StatusCode)
 	}
 	var pods []PodDetail
-	if err := json.NewDecoder(io.LimitReader(resp.Body, maxBrokerResponseBytes)).Decode(&pods); err != nil {
+	if err := json.NewDecoder(limitBody(resp.Body, maxBrokerResponseBytes)).Decode(&pods); err != nil {
 		log.Error().Err(err).Msg("GetPods: Error decoding JSON")
 		return nil, err
 	}
@@ -302,7 +424,7 @@ func getRealSvcSpec(svcIp string) (*SvcDetail, error) {
 	var details SvcDetail
 
 	// Parse the JSON response and unmarshal it into the Go struct.
-	if err := json.NewDecoder(io.LimitReader(resp.Body, maxBrokerResponseBytes)).Decode(&details); err != nil {
+	if err := json.NewDecoder(limitBody(resp.Body, maxBrokerResponseBytes)).Decode(&details); err != nil {
 		log.Error().Err(err).Msg("Error decoding JSON")
 		return nil, err
 	}

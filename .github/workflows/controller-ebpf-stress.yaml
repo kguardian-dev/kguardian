@@ -30,7 +30,11 @@ concurrency:
 
 jobs:
   stress:
-    runs-on: ubuntu-latest
+    # Pinned for the same reason as the kernel matrix
+    # (controller-ebpf-kernels.yaml): vmtest-action cannot install qemu on
+    # ubuntu-26.04, where ubuntu-latest points, so the run would fail before
+    # the VM boots.
+    runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
       # The input goes into a vmtest command, which a shell parses on the
@@ -61,10 +65,13 @@ jobs:
             protobuf-compiler
 
       - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         with:
           toolchain: stable
 
+      # The kernel matrix's cache, not pr-build's: same runner image and the
+      # same test build. pr-build compiles on ubuntu-latest against a newer
+      # glibc.
       - name: Cache Rust dependencies
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
@@ -73,10 +80,9 @@ jobs:
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
             controller/target/
-          key: ${{ runner.os }}-cargo-controller-test-${{ hashFiles('controller/Cargo.lock') }}
+          key: ${{ runner.os }}-24.04-cargo-controller-test-${{ hashFiles('controller/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-controller-test-
-            ${{ runner.os }}-cargo-controller-
+            ${{ runner.os }}-24.04-cargo-controller-test-
 
       - name: Build the test binary
         working-directory: controller

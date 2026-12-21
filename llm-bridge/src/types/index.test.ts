@@ -82,3 +82,92 @@ test("ChatRequestSchema: optional fields are truly optional", () => {
   assert.equal(r.provider, undefined);
   assert.equal(r.history, undefined);
 });
+
+test("ChatRequestSchema accepts the model ids providers and gateways use", () => {
+  // One row per form in the wild. Every one of these is passed through on
+  // main, so refusing any of them would break a caller that works today.
+  for (const model of [
+    // The three built-in defaults, and the plain vendor form.
+    "gpt-4o",
+    "claude-opus-4-8",
+    "gemini-2.0-flash",
+    "gpt-4.1",
+    "o3-mini",
+    // OpenAI fine-tunes: colons, and an empty field between two of them.
+    "ft:gpt-4o-mini-2024-07-18:my-org:custom:abc123",
+    "ft:gpt-4o-mini-2024-07-18:my-org::abc123",
+    // Bedrock: dotted, a version after a colon, a region prefix, an ARN.
+    "anthropic.claude-3-5-sonnet-20241022-v2:0",
+    "us.anthropic.claude-3-5-sonnet-20241022-v2:0",
+    "arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.amazon.nova-pro-v1:0",
+    // Vertex: a version after an @, and the publisher path.
+    "text-bison@002",
+    "publishers/google/models/gemini-2.0-flash",
+    // Azure deployment names are the operator's own: letters, digits, - _ .
+    "my-gpt4o_deployment.v2",
+    "_staging-gpt-4o",
+    // LiteLLM and OpenRouter: provider/model, with a variant tag.
+    "openai/gpt-4o",
+    "bedrock/amazon.nova-pro-v1:0",
+    "my-team/llama-3.3-70b",
+    "meta-llama/llama-3.1-8b-instruct:free",
+    // Ollama: name:tag, and a registry path.
+    "llama3.2:3b",
+    "hf.co/bartowski/Llama-3.2-1B-Instruct-GGUF:Q4_K_M",
+    // Hugging Face org/model, as vLLM and TGI serve it.
+    "meta-llama/Meta-Llama-3.1-8B-Instruct",
+    "Qwen/Qwen2.5-72B-Instruct",
+    // Cloudflare's OpenAI-compatible endpoint: a leading @.
+    "@cf/meta/llama-3.1-8b-instruct",
+    "@hf/thebloke/zephyr-7b-beta-awq",
+    // A server started on a local path serves the path as the id.
+    "/models/Meta-Llama-3.1-8B-Instruct",
+    "./models/llama-3.gguf",
+    "accounts/fireworks/models/llama-v3p1-70b-instruct",
+    "a".repeat(200),
+  ]) {
+    assert.equal(ChatRequestSchema.parse({ message: "hi", model }).model, model);
+  }
+  // An empty model has always meant "use the provider's default".
+  assert.equal(ChatRequestSchema.parse({ message: "hi", model: "" }).model, "");
+});
+
+test("ChatRequestSchema bounds the model id's length and characters", () => {
+  // The id goes into the Gemini URL path as written, into the provider
+  // request and into the bridge's reply, so it is bounded like its sibling
+  // fields. Nothing that changes where a URL points gets through: no
+  // whitespace or control characters, no ? # % \, and no ".." anywhere.
+  for (const model of [
+    "a".repeat(201),
+    "gpt 4o",
+    "gpt-4o\n",
+    "gpt-4o\r\nX-Injected: 1",
+    "gpt-4o\u0000",
+    "gemini-2.0-flash?alt=sse",
+    "gemini-2.0-flash#",
+    "gemini%2F2.0",
+    "%2e%2e/v1/files",
+    "a\\b",
+    "..",
+    "../../v1/files",
+    "x/../../v1/files",
+    "x/..",
+    "a..b",
+    "mod\u00e8le",
+    "{\"a\":1}",
+    // Harmless in a path, and still refused: the rule lists the characters
+    // model ids are known to use rather than the ones known to do damage.
+    "user~model",
+    "a=b",
+    "a,b",
+    "gpt-4o(prod)",
+    "gpt-*",
+    "gpt-4o!",
+  ]) {
+    assert.throws(
+      () => ChatRequestSchema.parse({ message: "hi", model }),
+      `model ${JSON.stringify(model.slice(0, 40))} must be rejected`,
+    );
+  }
+  assert.throws(() => ChatRequestSchema.parse({ message: "hi", model: 42 as any }));
+});

@@ -168,3 +168,38 @@ func TestGetSvcSpec_UsesInjectedFunc(t *testing.T) {
 	assert.Equal(t, "10.96.0.1", got.SvcIp)
 	assert.Equal(t, "from-mock", got.SvcName)
 }
+
+// workload_selector_labels is free-form JSON on the broker. A value that is
+// not a non-empty map of strings decodes as "no selector" rather than failing
+// the decode, which for /pod/info would lose every pod in the listing. It is
+// never used in part: the entries that parse would select more pods.
+func TestPodDetail_WorkloadSelectorLabels(t *testing.T) {
+	tests := []struct {
+		name string
+		json string
+		want SelectorLabels
+	}{
+		{"map of strings", `{"app": "web", "tier": "edge"}`, SelectorLabels{"app": "web", "tier": "edge"}},
+		{"null", `null`, nil},
+		{"empty object", `{}`, nil},
+		{"array", `["app"]`, nil},
+		{"string", `"app=web"`, nil},
+		{"number value", `{"app": "web", "replicas": 3}`, nil},
+		{"null value", `{"app": "web", "x": null}`, nil},
+		{"nested value", `{"app": {"name": "web"}}`, nil},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var got []PodDetail
+			body := `[{"pod_name": "a", "workload_kind": "Deployment", "workload_selector_labels": ` + tc.json + `}, {"pod_name": "b"}]`
+			if err := json.Unmarshal([]byte(body), &got); err != nil {
+				t.Fatalf("unmarshal: %v", err)
+			}
+			assert.Len(t, got, 2)
+			assert.Equal(t, tc.want, got[0].WorkloadSelectorLabels)
+			assert.Equal(t, "Deployment", got[0].WorkloadKind)
+			assert.Nil(t, got[1].WorkloadSelectorLabels)
+			assert.Empty(t, got[1].WorkloadKind)
+		})
+	}
+}

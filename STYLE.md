@@ -19,7 +19,7 @@ The system has seven named components. When referring to the specific kguardian 
 - **UI** — the React + TypeScript frontend that visualises pod-to-pod traffic.
 - **CLI** — the `kubectl kguardian` plugin (the `advisor` source directory) that generates policies from the observed baseline.
 - **Evaluator** — the Go service that checks live flows against `AuditNetworkPolicy` CRDs and reports would-deny verdicts.
-- **LLM Bridge** — the TypeScript service that runs the assistant's 12 tools in-process against the Broker, streams responses to the UI over SSE, and serves the optional MCP endpoint at `/mcp` for external MCP clients.
+- **LLM Bridge** — the TypeScript service that runs the assistant's tools in-process against the Broker, streams responses to the UI over SSE, and serves the optional MCP endpoint at `/mcp` for external MCP clients.
 - **database** — the PostgreSQL instance behind the Broker (lowercase; it is off-the-shelf, not a kguardian binary).
 
 There is no longer a separate MCP Server component. A standalone Go `mcp-server` existed until PR #1197 (2026-07-28) and was retired when its tool registry moved in-process into the LLM Bridge; that same registry is what the LLM Bridge now re-serves over HTTP. Write "the MCP endpoint" (a route on the LLM Bridge), never "the MCP Server". The same applies to `advisor serve` — the advisor's in-cluster HTTP mode was retired in that PR and the `advisor` directory now builds only the CLI.
@@ -42,6 +42,7 @@ Avoid the awkward "kguardian Controller" form — within kguardian's own README 
 ## Tone
 
 - **Specific over fluff.** Prefer concrete numbers, kernel versions, and command examples. A docs sentence with a kernel version, a Helm version, and a kubectl flag in it is almost always stronger than one without.
+- **No tool count.** The assistant's tool set changes, and a number in prose is wrong from the next addition on. Write "the assistant's tools" and point at `llm-bridge/src/tools/registry.ts`, or at `tools/list` on the MCP endpoint, for the current set.
 - **Emoji in headings: root README only.** The root `README.md` uses emoji+badge headings — a deliberate choice from the 2026-07 redesign. Docs-site pages (`docs/*.mdx`) and component READMEs stay emoji-free in headings. Emoji is fine everywhere in feature-comparison tables, badges, and inline status markers (`✅`, `❌`, `🔜`).
 - **Banned marketing words.** The following do not appear in user-facing copy:
   - "made simple"

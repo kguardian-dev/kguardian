@@ -4,7 +4,7 @@ description: "Point Claude Code or any MCP client at your cluster's observed tel
 icon: "plug"
 ---
 
-kguardian's assistant runs 23 tools against the Broker: pod traffic, syscalls, pod and service inventory, network-policy audit verdicts, compute contention, workload security profiles, the image inventory, vulnerabilities and SBOMs, and generation of least-privilege `NetworkPolicy` and seccomp profiles from that observed baseline. The web UI is one way to reach them.
+kguardian's assistant runs its tools against the Broker: pod traffic, syscalls, pod and service inventory, network-policy audit verdicts, compute contention, workload security profiles, the image inventory, vulnerabilities and SBOMs, image signatures and `ImageTrustPolicy` results, and generation of least-privilege `NetworkPolicy` and seccomp profiles from that observed baseline. The web UI is one way to reach them.
 
 The other is to point your own MCP client at the cluster. Enable the endpoint, port-forward, add one server entry, and the agent you already work in can ask about real observed behaviour and turn it into policy YAML — without an API key of kguardian's own, and without leaving your terminal.
 
@@ -92,9 +92,15 @@ kubectl -n kguardian port-forward svc/kguardian-llm-bridge 8080:8080
 
 The endpoint is then at `http://localhost:8080/mcp`.
 
-<Tip>
-For a longer-lived setup, expose the LLM Bridge through your ingress and use the public URL instead. Keep the bearer token — outside a port-forward it is the only thing standing between the internet and your cluster's telemetry.
-</Tip>
+<Warning>
+For a longer-lived setup you can publish the endpoint through your ingress, but route only the `/mcp` path, never the whole LLM Bridge Service. The MCP bearer token covers `/mcp` and nothing else. The same port serves the assistant's chat route, `POST /api/chat/stream`, which spends your provider API key and answers with the same telemetry through the tools. It takes no token by default, and the one it can be given (`CHAT_AUTH_TOKEN`, described in the [LLM Bridge README](https://github.com/kguardian-dev/kguardian/blob/main/llm-bridge/README.md#post-apichatstream)) is a different secret from the MCP token.
+
+Keep the MCP token as well: on a public URL it is the only thing between the internet and `/mcp`.
+</Warning>
+
+<Note>
+LLM Bridge allows only loopback browser origins (`localhost`, `127.0.0.1`, `[::1]`) by default. A browser-based MCP client served from any other origin must set `ALLOWED_ORIGIN` to that origin, through the chart's `llmBridge.env` value (for example `llmBridge.env: [{name: ALLOWED_ORIGIN, value: "https://mcp-client.example.com"}]`). CLI clients such as Claude Code are not affected.
+</Note>
 
 ---
 
@@ -191,7 +197,7 @@ The tools cover these areas (the compute tools are described in [Compute Gauges]
   </Accordion>
 
   <Accordion icon="file-shield" title="Policy and profile generation">
-    `generate_network_policy` returns ready-to-apply YAML — a standard `NetworkPolicy` by default, or a `CiliumNetworkPolicy` — synthesised deterministically from a pod's captured flows, not guessed. `generate_seccomp_profile` returns seccomp JSON allow-listing the syscalls that pod actually made.
+    `generate_network_policy` returns YAML to review before you apply it — a standard `NetworkPolicy` by default, or a `CiliumNetworkPolicy` — with rules synthesised deterministically from a pod's captured flows, not guessed. The comment block at the top says which pods the policy selects, and a `# WARNING:` line, at the top or above a rule, means the policy will not do what you expect as written ([Which Pods a Policy Selects](/guides/generating-network-policies#which-pods-a-policy-selects)). `generate_seccomp_profile` returns a JSON object whose `profile` is seccomp JSON allow-listing the syscalls that pod actually made, beside the `capture` tier it was built from. Only a `full` capture gives a deny-by-default profile (`mode: enforce`). Any other tier, or one kguardian has no record of, gives an audit-only profile (`defaultAction: SCMP_ACT_LOG`, `mode: audit`) with a `note` saying why. The tier is read from the pod's current record and the syscall list is stored per pod name, so after a pod is re-created under the same name at a higher tier (a StatefulSet pod, for instance) the result reads `full` while the list is still the previous pod's, until the new pod reports its first syscalls. Generate again once the pod has run for a while before you enforce.
 
     *"Generate a Cilium policy for `checkout`, then tell me which existing verdicts it would newly deny."*
   </Accordion>

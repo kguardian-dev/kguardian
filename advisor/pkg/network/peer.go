@@ -106,8 +106,10 @@ func (p resolvedPeer) identityKey() string {
 		return "sel:" + p.Svc.SvcNamespace + ":" + canonicalLabels(p.Svc.Service.Spec.Selector)
 	case p.Pod != nil && isHostNetwork(p.Pod):
 		return "host:" + p.Pod.Namespace + "/" + hostWorkloadName(p.Pod)
-	case p.Pod != nil && len(p.Pod.Pod.Labels) > 0:
-		return "sel:" + p.Pod.Namespace + ":" + canonicalLabels(p.Pod.Pod.Labels)
+	case p.Pod != nil:
+		if sel := selectorFor(p.Pod); len(sel.Labels) > 0 {
+			return "sel:" + p.Pod.Namespace + ":" + canonicalLabels(sel.Labels)
+		}
 	}
 	return "cidr"
 }

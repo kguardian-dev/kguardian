@@ -1,0 +1,815 @@
+{
+  "revision_label_keys": [
+    "apps.kubernetes.io/pod-index",
+    "batch.kubernetes.io/controller-uid",
+    "batch.kubernetes.io/job-completion-index",
+    "batch.kubernetes.io/job-name",
+    "controller-revision-hash",
+    "controller-uid",
+    "job-name",
+    "pod-template-generation",
+    "pod-template-hash",
+    "rollouts-pod-template-hash",
+    "statefulset.kubernetes.io/pod-name"
+  ],
+  "target_scenario": {
+    "egress_ip": "203.0.113.10",
+    "egress_port": "443",
+    "time_stamp": "2026-09-03T10:00:00"
+  },
+  "peer_scenario": {
+    "ingress_port": "8080",
+    "time_stamp": "2026-09-03T10:00:00",
+    "stored_row_ip": "10.0.9.9",
+    "stored_cases": [
+      "deployment_stored_selector",
+      "job_shared_chart_labels"
+    ],
+    "target": {
+      "pod_name": "api-5f7d8c9b6-abcde",
+      "pod_namespace": "shop",
+      "pod_ip": "10.0.1.5",
+      "node_name": "worker-1",
+      "is_dead": false,
+      "host_network": false,
+      "workload_kind": "Deployment",
+      "workload_name": "api",
+      "workload_selector_labels": {
+        "app": "api"
+      },
+      "started_at": "2026-09-01T00:00:00",
+      "time_stamp": "2026-09-03T00:00:00",
+      "pod_obj": {
+        "metadata": {
+          "name": "api-5f7d8c9b6-abcde",
+          "namespace": "shop",
+          "labels": {
+            "app": "api",
+            "pod-template-hash": "5f7d8c9b6"
+          }
+        }
+      }
+    },
+    "target_comments": [
+      "# shop/api-5f7d8c9b6-abcde is selected by the selector of its workload Deployment/api, so this policy applies to every pod carrying those labels.",
+      "# Its rules come from the traffic observed on this one pod. Generate and apply the other pods' policies with it:",
+      "# traffic that only another of those pods makes is denied until that pod's policy allows it."
+    ],
+    "frontend": {
+      "target_comments": [
+        "# This policy selects by the selector of workload Deployment/api and applies to every pod carrying those labels.",
+        "# Its rules come from the traffic observed on 1 live pod: api-5f7d8c9b6-abcde.",
+        "# A pod that carries those labels and was not observed is restricted to the same rules."
+      ]
+    }
+  },
+  "cases": [
+    {
+      "name": "deployment_stored_selector",
+      "description": "Deployment pod with its stored selector: the selector is used as it is, and the header says the policy covers every pod carrying those labels",
+      "kind": "workload_selector",
+      "pod": {
+        "pod_name": "web-7d9f8b6c5-x2x4q",
+        "pod_namespace": "shop",
+        "pod_ip": "10.0.1.10",
+        "node_name": "worker-1",
+        "is_dead": false,
+        "host_network": false,
+        "workload_kind": "Deployment",
+        "workload_name": "web",
+        "workload_selector_labels": {
+          "app": "web"
+        },
+        "started_at": "2026-09-01T00:00:00",
+        "time_stamp": "2026-09-03T00:00:00",
+        "pod_obj": {
+          "metadata": {
+            "name": "web-7d9f8b6c5-x2x4q",
+            "namespace": "shop",
+            "labels": {
+              "app": "web",
+              "app.kubernetes.io/version": "1.2",
+              "pod-template-hash": "7d9f8b6c5"
+            }
+          }
+        }
+      },
+      "selector": {
+        "app": "web"
+      },
+      "target_comments": [
+        "# shop/web-7d9f8b6c5-x2x4q is selected by the selector of its workload Deployment/web, so this policy applies to every pod carrying those labels.",
+        "# Its rules come from the traffic observed on this one pod. Generate and apply the other pods' policies with it:",
+        "# traffic that only another of those pods makes is denied until that pod's policy allows it."
+      ],
+      "peer_selector": {
+        "app": "web"
+      },
+      "peer_comments": [],
+      "frontend": {
+        "target_comments": [
+          "# This policy selects by the selector of workload Deployment/web and applies to every pod carrying those labels.",
+          "# Its rules come from the traffic observed on 1 live pod: web-7d9f8b6c5-x2x4q.",
+          "# A pod that carries those labels and was not observed is restricted to the same rules."
+        ]
+      }
+    },
+    {
+      "name": "statefulset_stored_selector",
+      "description": "StatefulSet pod db-0 with its stored selector: the policy now covers every replica, built from db-0's traffic alone, and says so",
+      "kind": "workload_selector",
+      "pod": {
+        "pod_name": "db-0",
+        "pod_namespace": "shop",
+        "pod_ip": "10.0.1.11",
+        "node_name": "worker-2",
+        "is_dead": false,
+        "host_network": false,
+        "workload_kind": "StatefulSet",
+        "workload_name": "db",
+        "workload_selector_labels": {
+          "app": "db"
+        },
+        "started_at": "2026-09-01T00:00:00",
+        "time_stamp": "2026-09-03T00:00:00",
+        "pod_obj": {
+          "metadata": {
+            "name": "db-0",
+            "namespace": "shop",
+            "labels": {
+              "app": "db",
+              "apps.kubernetes.io/pod-index": "0",
+              "controller-revision-hash": "db-5b8c7d9f4",
+              "statefulset.kubernetes.io/pod-name": "db-0"
+            }
+          }
+        }
+      },
+      "selector": {
+        "app": "db"
+      },
+      "target_comments": [
+        "# shop/db-0 is selected by the selector of its workload StatefulSet/db, so this policy applies to every pod carrying those labels.",
+        "# Its rules come from the traffic observed on this one pod. Generate and apply the other pods' policies with it:",
+        "# traffic that only another of those pods makes is denied until that pod's policy allows it."
+      ],
+      "peer_selector": {
+        "app": "db"
+      },
+      "peer_comments": [],
+      "frontend": {
+        "target_comments": [
+          "# This policy selects by the selector of workload StatefulSet/db and applies to every pod carrying those labels.",
+          "# Its rules come from the traffic observed on 1 live pod: db-0.",
+          "# A pod that carries those labels and was not observed is restricted to the same rules."
+        ]
+      }
+    },
+    {
+      "name": "daemonset_stored_selector",
+      "description": "DaemonSet pod with its stored selector",
+      "kind": "workload_selector",
+      "pod": {
+        "pod_name": "node-agent-7xk2p",
+        "pod_namespace": "shop",
+        "pod_ip": "10.0.1.12",
+        "node_name": "worker-2",
+        "is_dead": false,
+        "host_network": false,
+        "workload_kind": "DaemonSet",
+        "workload_name": "node-agent",
+        "workload_selector_labels": {
+          "k8s-app": "node-agent"
+        },
+        "started_at": "2026-09-01T00:00:00",
+        "time_stamp": "2026-09-03T00:00:00",
+        "pod_obj": {
+          "metadata": {
+            "name": "node-agent-7xk2p",
+            "namespace": "shop",
+            "labels": {
+              "k8s-app": "node-agent",
+              "controller-revision-hash": "7f9d6c5b4",
+              "pod-template-generation": "3"
+            }
+          }
+        }
+      },
+      "selector": {
+        "k8s-app": "node-agent"
+      },
+      "target_comments": [
+        "# shop/node-agent-7xk2p is selected by the selector of its workload DaemonSet/node-agent, so this policy applies to every pod carrying those labels.",
+        "# Its rules come from the traffic observed on this one pod. Generate and apply the other pods' policies with it:",
+        "# traffic that only another of those pods makes is denied until that pod's policy allows it."
+      ],
+      "peer_selector": {
+        "k8s-app": "node-agent"
+      },
+      "peer_comments": [],
+      "frontend": {
+        "target_comments": [
+          "# This policy selects by the selector of workload DaemonSet/node-agent and applies to every pod carrying those labels.",
+          "# Its rules come from the traffic observed on 1 live pod: node-agent-7xk2p.",
+          "# A pod that carries those labels and was not observed is restricted to the same rules."
+        ]
+      }
+    },
+    {
+      "name": "stored_selector_workload_unknown",
+      "description": "A stored selector on a record with no workload kind or name (an older controller): used, and the note names no workload",
+      "kind": "workload_selector",
+      "pod": {
+        "pod_name": "legacy-6d5f4c3b2-q1w2e",
+        "pod_namespace": "shop",
+        "pod_ip": "10.0.1.13",
+        "node_name": "worker-1",
+        "is_dead": false,
+        "host_network": false,
+        "workload_kind": null,
+        "workload_name": null,
+        "workload_selector_labels": {
+          "app": "legacy"
+        },
+        "started_at": "2026-09-01T00:00:00",
+        "time_stamp": "2026-09-03T00:00:00",
+        "pod_obj": {
+          "metadata": {
+            "name": "legacy-6d5f4c3b2-q1w2e",
+            "namespace": "shop",
+            "labels": {
+              "app": "legacy",
+              "pod-template-hash": "6d5f4c3b2"
+            }
+          }
+        }
+      },
+      "selector": {
+        "app": "legacy"
+      },
+      "target_comments": [
+        "# shop/legacy-6d5f4c3b2-q1w2e is selected by the selector of its workload, so this policy applies to every pod carrying those labels.",
+        "# Its rules come from the traffic observed on this one pod. Generate and apply the other pods' policies with it:",
+        "# traffic that only another of those pods makes is denied until that pod's policy allows it."
+      ],
+      "peer_selector": {
+        "app": "legacy"
+      },
+      "peer_comments": [],
+      "frontend": {
+        "target_comments": [
+          "# This policy selects by a stored workload selector and applies to every pod carrying those labels.",
+          "# Its rules come from the traffic observed on 1 live pod: legacy-6d5f4c3b2-q1w2e.",
+          "# A pod that carries those labels and was not observed is restricted to the same rules."
+        ]
+      }
+    },
+    {
+      "name": "job_shared_chart_labels",
+      "description": "CronJob pod whose template shares the chart labels of a Deployment: every label is kept, the per-run ones included. Without them the selector would be the chart labels and the policy would restrict the Deployment's pods too",
+      "kind": "pod_labels",
+      "pod": {
+        "pod_name": "myapp-migrate-29271840-x7k2p",
+        "pod_namespace": "shop",
+        "pod_ip": "10.0.1.14",
+        "node_name": "worker-3",
+        "is_dead": false,
+        "host_network": false,
+        "workload_kind": "CronJob",
+        "workload_name": "myapp-migrate",
+        "workload_selector_labels": null,
+        "started_at": "2026-09-01T00:00:00",
+        "time_stamp": "2026-09-03T00:00:00",
+        "pod_obj": {
+          "metadata": {
+            "name": "myapp-migrate-29271840-x7k2p",
+            "namespace": "shop",
+            "labels": {
+              "app.kubernetes.io/instance": "rel",
+              "app.kubernetes.io/name": "myapp",
+              "batch.kubernetes.io/controller-uid": "0f6f8a1e-5d0c-4f0e-9d7b-2f1c3a4b5c6d",
+              "batch.kubernetes.io/job-name": "myapp-migrate-29271840",
+              "controller-uid": "0f6f8a1e-5d0c-4f0e-9d7b-2f1c3a4b5c6d",
+              "job-name": "myapp-migrate-29271840"
+            }
+          }
+        }
+      },
+      "selector": {
+        "app.kubernetes.io/instance": "rel",
+        "app.kubernetes.io/name": "myapp",
+        "batch.kubernetes.io/controller-uid": "0f6f8a1e-5d0c-4f0e-9d7b-2f1c3a4b5c6d",
+        "batch.kubernetes.io/job-name": "myapp-migrate-29271840",
+        "controller-uid": "0f6f8a1e-5d0c-4f0e-9d7b-2f1c3a4b5c6d",
+        "job-name": "myapp-migrate-29271840"
+      },
+      "target_comments": [
+        "# WARNING: shop/myapp-migrate-29271840-x7k2p has no usable workload selector, so this policy selects it by all of its own labels",
+        "# and stops matching when any of them changes. These change with every rollout, run or pod: batch.kubernetes.io/controller-uid, batch.kubernetes.io/job-name, controller-uid, job-name.",
+        "# Edit the selector down to labels that are stable and select only this workload before applying."
+      ],
+      "peer_selector": {
+        "app.kubernetes.io/instance": "rel",
+        "app.kubernetes.io/name": "myapp",
+        "batch.kubernetes.io/controller-uid": "0f6f8a1e-5d0c-4f0e-9d7b-2f1c3a4b5c6d",
+        "batch.kubernetes.io/job-name": "myapp-migrate-29271840",
+        "controller-uid": "0f6f8a1e-5d0c-4f0e-9d7b-2f1c3a4b5c6d",
+        "job-name": "myapp-migrate-29271840"
+      },
+      "peer_comments": [
+        "# WARNING: peer shop/myapp-migrate-29271840-x7k2p has no usable workload selector and is selected by all of its own labels. These change with every rollout, run or pod: batch.kubernetes.io/controller-uid, batch.kubernetes.io/job-name, controller-uid, job-name; the rule then stops matching and this traffic is denied"
+      ]
+    },
+    {
+      "name": "standalone_job",
+      "description": "Standalone Job pod with no labels in its pod template: its job-name is the one label that tells it apart, so it stays",
+      "kind": "pod_labels",
+      "pod": {
+        "pod_name": "migrate-q9w8e",
+        "pod_namespace": "shop",
+        "pod_ip": "10.0.1.15",
+        "node_name": "worker-3",
+        "is_dead": false,
+        "host_network": false,
+        "workload_kind": "Job",
+        "workload_name": "migrate",
+        "workload_selector_labels": null,
+        "started_at": "2026-09-01T00:00:00",
+        "time_stamp": "2026-09-03T00:00:00",
+        "pod_obj": {
+          "metadata": {
+            "name": "migrate-q9w8e",
+            "namespace": "shop",
+            "labels": {
+              "batch.kubernetes.io/controller-uid": "7c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f",
+              "batch.kubernetes.io/job-name": "migrate",
+              "controller-uid": "7c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f",
+              "job-name": "migrate"
+            }
+          }
+        }
+      },
+      "selector": {
+        "batch.kubernetes.io/controller-uid": "7c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f",
+        "batch.kubernetes.io/job-name": "migrate",
+        "controller-uid": "7c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f",
+        "job-name": "migrate"
+      },
+      "target_comments": [
+        "# WARNING: shop/migrate-q9w8e has no usable workload selector, so this policy selects it by all of its own labels",
+        "# and stops matching when any of them changes. These change with every rollout, run or pod: batch.kubernetes.io/controller-uid, batch.kubernetes.io/job-name, controller-uid, job-name.",
+        "# Edit the selector down to labels that are stable and select only this workload before applying."
+      ],
+      "peer_selector": {
+        "batch.kubernetes.io/controller-uid": "7c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f",
+        "batch.kubernetes.io/job-name": "migrate",
+        "controller-uid": "7c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f",
+        "job-name": "migrate"
+      },
+      "peer_comments": [
+        "# WARNING: peer shop/migrate-q9w8e has no usable workload selector and is selected by all of its own labels. These change with every rollout, run or pod: batch.kubernetes.io/controller-uid, batch.kubernetes.io/job-name, controller-uid, job-name; the rule then stops matching and this traffic is denied"
+      ]
+    },
+    {
+      "name": "argo_rollout",
+      "description": "Argo Rollouts pod (a ReplicaSet owned by a Rollout, which the controller does not resolve): unchanged, and the warning names the hash",
+      "kind": "pod_labels",
+      "pod": {
+        "pod_name": "checkout-6c9f5d7b8f-m4n7q",
+        "pod_namespace": "shop",
+        "pod_ip": "10.0.1.16",
+        "node_name": "worker-2",
+        "is_dead": false,
+        "host_network": false,
+        "workload_kind": "ReplicaSet",
+        "workload_name": "checkout-6c9f5d7b8f",
+        "workload_selector_labels": null,
+        "started_at": "2026-09-01T00:00:00",
+        "time_stamp": "2026-09-03T00:00:00",
+        "pod_obj": {
+          "metadata": {
+            "name": "checkout-6c9f5d7b8f-m4n7q",
+            "namespace": "shop",
+            "labels": {
+              "app": "checkout",
+              "app.kubernetes.io/version": "2.4.1",
+              "helm.sh/chart": "checkout-2.4.1",
+              "rollouts-pod-template-hash": "6c9f5d7b8f"
+            }
+          }
+        }
+      },
+      "selector": {
+        "app": "checkout",
+        "app.kubernetes.io/version": "2.4.1",
+        "helm.sh/chart": "checkout-2.4.1",
+        "rollouts-pod-template-hash": "6c9f5d7b8f"
+      },
+      "target_comments": [
+        "# WARNING: shop/checkout-6c9f5d7b8f-m4n7q has no usable workload selector, so this policy selects it by all of its own labels",
+        "# and stops matching when any of them changes. These change with every rollout, run or pod: rollouts-pod-template-hash.",
+        "# Edit the selector down to labels that are stable and select only this workload before applying."
+      ],
+      "peer_selector": {
+        "app": "checkout",
+        "app.kubernetes.io/version": "2.4.1",
+        "helm.sh/chart": "checkout-2.4.1",
+        "rollouts-pod-template-hash": "6c9f5d7b8f"
+      },
+      "peer_comments": [
+        "# WARNING: peer shop/checkout-6c9f5d7b8f-m4n7q has no usable workload selector and is selected by all of its own labels. These change with every rollout, run or pod: rollouts-pod-template-hash; the rule then stops matching and this traffic is denied"
+      ]
+    },
+    {
+      "name": "cloudnativepg",
+      "description": "CloudNativePG instance pod, owned by the operator's Cluster: none of its labels is a known per-pod key, but instanceName and instanceRole are per pod, so the warning is still there",
+      "kind": "pod_labels",
+      "pod": {
+        "pod_name": "pg-1",
+        "pod_namespace": "shop",
+        "pod_ip": "10.0.1.17",
+        "node_name": "worker-2",
+        "is_dead": false,
+        "host_network": false,
+        "workload_kind": null,
+        "workload_name": null,
+        "workload_selector_labels": null,
+        "started_at": "2026-09-01T00:00:00",
+        "time_stamp": "2026-09-03T00:00:00",
+        "pod_obj": {
+          "metadata": {
+            "name": "pg-1",
+            "namespace": "shop",
+            "labels": {
+              "cnpg.io/cluster": "pg",
+              "cnpg.io/instanceName": "pg-1",
+              "cnpg.io/instanceRole": "primary",
+              "cnpg.io/podRole": "instance",
+              "role": "primary"
+            }
+          }
+        }
+      },
+      "selector": {
+        "cnpg.io/cluster": "pg",
+        "cnpg.io/instanceName": "pg-1",
+        "cnpg.io/instanceRole": "primary",
+        "cnpg.io/podRole": "instance",
+        "role": "primary"
+      },
+      "target_comments": [
+        "# WARNING: shop/pg-1 has no usable workload selector, so this policy selects it by all of its own labels",
+        "# and stops matching when any of them changes (a version, chart or role label, for example).",
+        "# Edit the selector down to labels that are stable and select only this workload before applying."
+      ],
+      "peer_selector": {
+        "cnpg.io/cluster": "pg",
+        "cnpg.io/instanceName": "pg-1",
+        "cnpg.io/instanceRole": "primary",
+        "cnpg.io/podRole": "instance",
+        "role": "primary"
+      },
+      "peer_comments": [
+        "# peer shop/pg-1 has no usable workload selector and is selected by all of its own labels; the rule stops matching when any of them changes"
+      ]
+    },
+    {
+      "name": "strimzi",
+      "description": "Strimzi Kafka broker pod, owned by a StrimziPodSet: strimzi.io/pod-name is per pod and not a known key",
+      "kind": "pod_labels",
+      "pod": {
+        "pod_name": "events-kafka-0",
+        "pod_namespace": "shop",
+        "pod_ip": "10.0.1.18",
+        "node_name": "worker-3",
+        "is_dead": false,
+        "host_network": false,
+        "workload_kind": null,
+        "workload_name": null,
+        "workload_selector_labels": null,
+        "started_at": "2026-09-01T00:00:00",
+        "time_stamp": "2026-09-03T00:00:00",
+        "pod_obj": {
+          "metadata": {
+            "name": "events-kafka-0",
+            "namespace": "shop",
+            "labels": {
+              "strimzi.io/cluster": "events",
+              "strimzi.io/kind": "Kafka",
+              "strimzi.io/name": "events-kafka",
+              "strimzi.io/pod-name": "events-kafka-0"
+            }
+          }
+        }
+      },
+      "selector": {
+        "strimzi.io/cluster": "events",
+        "strimzi.io/kind": "Kafka",
+        "strimzi.io/name": "events-kafka",
+        "strimzi.io/pod-name": "events-kafka-0"
+      },
+      "target_comments": [
+        "# WARNING: shop/events-kafka-0 has no usable workload selector, so this policy selects it by all of its own labels",
+        "# and stops matching when any of them changes (a version, chart or role label, for example).",
+        "# Edit the selector down to labels that are stable and select only this workload before applying."
+      ],
+      "peer_selector": {
+        "strimzi.io/cluster": "events",
+        "strimzi.io/kind": "Kafka",
+        "strimzi.io/name": "events-kafka",
+        "strimzi.io/pod-name": "events-kafka-0"
+      },
+      "peer_comments": [
+        "# peer shop/events-kafka-0 has no usable workload selector and is selected by all of its own labels; the rule stops matching when any of them changes"
+      ]
+    },
+    {
+      "name": "no_labels",
+      "description": "Pod with no labels and no stored selector. CLI and assistant: an empty selector, as before, which selects the whole namespace and now says so. UI: its app: <pod name> guess, as before, now flagged. As a peer it is pinned by IP (CLI, assistant) or guessed (UI)",
+      "kind": "no_labels",
+      "pod": {
+        "pod_name": "scratch",
+        "pod_namespace": "shop",
+        "pod_ip": "10.0.1.19",
+        "node_name": "worker-3",
+        "is_dead": false,
+        "host_network": false,
+        "workload_kind": null,
+        "workload_name": null,
+        "workload_selector_labels": null,
+        "started_at": "2026-09-01T00:00:00",
+        "time_stamp": "2026-09-03T00:00:00",
+        "pod_obj": {
+          "metadata": {
+            "name": "scratch",
+            "namespace": "shop"
+          }
+        }
+      },
+      "selector": {},
+      "target_comments": [
+        "# WARNING: shop/scratch has no labels and no usable workload selector, so the selector below is empty.",
+        "# An empty selector selects every pod in the namespace: applied as it is, this policy restricts all of them.",
+        "# Label the pod template and generate again."
+      ],
+      "peer_selector": null,
+      "peer_comments": [],
+      "frontend": {
+        "selector": {
+          "app": "scratch"
+        },
+        "target_comments": [
+          "# WARNING: shop/scratch has no labels and no usable workload selector, so the selector below is a guess",
+          "# (app: scratch) that most likely matches no pod. Label the pod template and generate again."
+        ],
+        "peer_selector": {
+          "app": "scratch"
+        },
+        "peer_comments": [
+          "# WARNING: peer shop/scratch has no labels and no usable workload selector; app: scratch is a guess that most likely matches no pod, so this traffic is denied"
+        ]
+      }
+    },
+    {
+      "name": "stored_selector_array",
+      "description": "The stored selector is an array, not a map: not usable, the pod's own labels are",
+      "kind": "unusable_selector",
+      "pod": {
+        "pod_name": "report-5c4d3e2f1-a1b2c",
+        "pod_namespace": "shop",
+        "pod_ip": "10.0.1.20",
+        "node_name": "worker-1",
+        "is_dead": false,
+        "host_network": false,
+        "workload_kind": "Deployment",
+        "workload_name": "report",
+        "workload_selector_labels": [
+          "app"
+        ],
+        "started_at": "2026-09-01T00:00:00",
+        "time_stamp": "2026-09-03T00:00:00",
+        "pod_obj": {
+          "metadata": {
+            "name": "report-5c4d3e2f1-a1b2c",
+            "namespace": "shop",
+            "labels": {
+              "app": "report",
+              "pod-template-hash": "5c4d3e2f1"
+            }
+          }
+        }
+      },
+      "selector": {
+        "app": "report",
+        "pod-template-hash": "5c4d3e2f1"
+      },
+      "target_comments": [
+        "# WARNING: shop/report-5c4d3e2f1-a1b2c has no usable workload selector, so this policy selects it by all of its own labels",
+        "# and stops matching when any of them changes. These change with every rollout, run or pod: pod-template-hash.",
+        "# Edit the selector down to labels that are stable and select only this workload before applying."
+      ],
+      "peer_selector": {
+        "app": "report",
+        "pod-template-hash": "5c4d3e2f1"
+      },
+      "peer_comments": [
+        "# WARNING: peer shop/report-5c4d3e2f1-a1b2c has no usable workload selector and is selected by all of its own labels. These change with every rollout, run or pod: pod-template-hash; the rule then stops matching and this traffic is denied"
+      ]
+    },
+    {
+      "name": "stored_selector_non_string_value",
+      "description": "The stored selector has a value that is not a string: not usable as a whole. Using the entries that parse would select more pods",
+      "kind": "unusable_selector",
+      "pod": {
+        "pod_name": "billing-8e7d6c5b4-z9y8x",
+        "pod_namespace": "shop",
+        "pod_ip": "10.0.1.21",
+        "node_name": "worker-1",
+        "is_dead": false,
+        "host_network": false,
+        "workload_kind": "Deployment",
+        "workload_name": "billing",
+        "workload_selector_labels": {
+          "app": "billing",
+          "tier": 1
+        },
+        "started_at": "2026-09-01T00:00:00",
+        "time_stamp": "2026-09-03T00:00:00",
+        "pod_obj": {
+          "metadata": {
+            "name": "billing-8e7d6c5b4-z9y8x",
+            "namespace": "shop",
+            "labels": {
+              "app": "billing",
+              "pod-template-hash": "8e7d6c5b4",
+              "tier": "backend"
+            }
+          }
+        }
+      },
+      "selector": {
+        "app": "billing",
+        "pod-template-hash": "8e7d6c5b4",
+        "tier": "backend"
+      },
+      "target_comments": [
+        "# WARNING: shop/billing-8e7d6c5b4-z9y8x has no usable workload selector, so this policy selects it by all of its own labels",
+        "# and stops matching when any of them changes. These change with every rollout, run or pod: pod-template-hash.",
+        "# Edit the selector down to labels that are stable and select only this workload before applying."
+      ],
+      "peer_selector": {
+        "app": "billing",
+        "pod-template-hash": "8e7d6c5b4",
+        "tier": "backend"
+      },
+      "peer_comments": [
+        "# WARNING: peer shop/billing-8e7d6c5b4-z9y8x has no usable workload selector and is selected by all of its own labels. These change with every rollout, run or pod: pod-template-hash; the rule then stops matching and this traffic is denied"
+      ]
+    },
+    {
+      "name": "stored_selector_with_revision_key",
+      "description": "The stored selector itself names a per-revision key (a ReplicaSet's own selector): not trusted, the pod's own labels are used and warned about",
+      "kind": "unusable_selector",
+      "pod": {
+        "pod_name": "cart-6b5a4f3e2d-h7j8k",
+        "pod_namespace": "shop",
+        "pod_ip": "10.0.1.22",
+        "node_name": "worker-1",
+        "is_dead": false,
+        "host_network": false,
+        "workload_kind": "ReplicaSet",
+        "workload_name": "cart-6b5a4f3e2d",
+        "workload_selector_labels": {
+          "app": "cart",
+          "rollouts-pod-template-hash": "6b5a4f3e2d"
+        },
+        "started_at": "2026-09-01T00:00:00",
+        "time_stamp": "2026-09-03T00:00:00",
+        "pod_obj": {
+          "metadata": {
+            "name": "cart-6b5a4f3e2d-h7j8k",
+            "namespace": "shop",
+            "labels": {
+              "app": "cart",
+              "rollouts-pod-template-hash": "6b5a4f3e2d",
+              "team": "checkout"
+            }
+          }
+        }
+      },
+      "selector": {
+        "app": "cart",
+        "rollouts-pod-template-hash": "6b5a4f3e2d",
+        "team": "checkout"
+      },
+      "target_comments": [
+        "# WARNING: shop/cart-6b5a4f3e2d-h7j8k has no usable workload selector, so this policy selects it by all of its own labels",
+        "# and stops matching when any of them changes. These change with every rollout, run or pod: rollouts-pod-template-hash.",
+        "# Edit the selector down to labels that are stable and select only this workload before applying."
+      ],
+      "peer_selector": {
+        "app": "cart",
+        "rollouts-pod-template-hash": "6b5a4f3e2d",
+        "team": "checkout"
+      },
+      "peer_comments": [
+        "# WARNING: peer shop/cart-6b5a4f3e2d-h7j8k has no usable workload selector and is selected by all of its own labels. These change with every rollout, run or pod: rollouts-pod-template-hash; the rule then stops matching and this traffic is denied"
+      ]
+    },
+    {
+      "name": "stored_selector_not_on_pod",
+      "description": "The stored selector says app: web but the pod is labelled app: web-debug: that selector does not select this pod, so it is not used",
+      "kind": "unusable_selector",
+      "pod": {
+        "pod_name": "web-debug-5d4c3b2a1-p0o9i",
+        "pod_namespace": "shop",
+        "pod_ip": "10.0.1.23",
+        "node_name": "worker-1",
+        "is_dead": false,
+        "host_network": false,
+        "workload_kind": "Deployment",
+        "workload_name": "web",
+        "workload_selector_labels": {
+          "app": "web"
+        },
+        "started_at": "2026-09-01T00:00:00",
+        "time_stamp": "2026-09-03T00:00:00",
+        "pod_obj": {
+          "metadata": {
+            "name": "web-debug-5d4c3b2a1-p0o9i",
+            "namespace": "shop",
+            "labels": {
+              "app": "web-debug",
+              "pod-template-hash": "5d4c3b2a1"
+            }
+          }
+        }
+      },
+      "selector": {
+        "app": "web-debug",
+        "pod-template-hash": "5d4c3b2a1"
+      },
+      "target_comments": [
+        "# WARNING: shop/web-debug-5d4c3b2a1-p0o9i has no usable workload selector, so this policy selects it by all of its own labels",
+        "# and stops matching when any of them changes. These change with every rollout, run or pod: pod-template-hash.",
+        "# Edit the selector down to labels that are stable and select only this workload before applying."
+      ],
+      "peer_selector": {
+        "app": "web-debug",
+        "pod-template-hash": "5d4c3b2a1"
+      },
+      "peer_comments": [
+        "# WARNING: peer shop/web-debug-5d4c3b2a1-p0o9i has no usable workload selector and is selected by all of its own labels. These change with every rollout, run or pod: pod-template-hash; the rule then stops matching and this traffic is denied"
+      ]
+    },
+    {
+      "name": "stored_selector_no_labels",
+      "description": "A stored selector on a record that holds no labels: there is nothing to check it against, so it is not used. CLI and assistant then do what they did before the stored selector was read: an empty target selector, and a peer pinned by its IP",
+      "kind": "unusable_selector",
+      "pod": {
+        "pod_name": "orphan-0",
+        "pod_namespace": "shop",
+        "pod_ip": "10.0.1.24",
+        "node_name": "worker-2",
+        "is_dead": false,
+        "host_network": false,
+        "workload_kind": "StatefulSet",
+        "workload_name": "orphan",
+        "workload_selector_labels": {
+          "app": "orphan"
+        },
+        "started_at": "2026-09-01T00:00:00",
+        "time_stamp": "2026-09-03T00:00:00",
+        "pod_obj": {
+          "metadata": {
+            "name": "orphan-0",
+            "namespace": "shop"
+          }
+        }
+      },
+      "selector": {},
+      "target_comments": [
+        "# WARNING: shop/orphan-0 has no labels and no usable workload selector, so the selector below is empty.",
+        "# An empty selector selects every pod in the namespace: applied as it is, this policy restricts all of them.",
+        "# Label the pod template and generate again."
+      ],
+      "peer_selector": null,
+      "peer_comments": [],
+      "frontend": {
+        "selector": {
+          "app": "orphan-0"
+        },
+        "target_comments": [
+          "# WARNING: shop/orphan-0 has no labels and no usable workload selector, so the selector below is a guess",
+          "# (app: orphan-0) that most likely matches no pod. Label the pod template and generate again."
+        ],
+        "peer_selector": {
+          "app": "orphan-0"
+        },
+        "peer_comments": [
+          "# WARNING: peer shop/orphan-0 has no labels and no usable workload selector; app: orphan-0 is a guess that most likely matches no pod, so this traffic is denied"
+        ]
+      }
+    }
+  ]
+}

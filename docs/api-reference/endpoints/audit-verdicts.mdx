@@ -79,8 +79,8 @@ curl 'http://localhost:9090/audit/verdicts?namespace='
 | `policy_uid` | The AuditNetworkPolicy / AuditClusterNetworkPolicy `.metadata.uid` at evaluation time. Empty string when the evaluator emitted no UID (rare; only for synthetic test policies). |
 | `policy_namespace` | Empty string (`""`) for cluster-scoped policy verdicts; otherwise the namespaced policy's namespace. |
 | `direction` | `"Ingress"` or `"Egress"` — case-sensitive on the wire (matches the upstream `networking.k8s.io/v1.PolicyType` casing). |
-| `src_namespace` / `src_pod` | For `direction=Ingress`: typically `null` (the peer is an external IP). For `direction=Egress`: the subject pod's identity. |
-| `dst_namespace` / `dst_pod` | Mirror of above. |
+| `src_namespace` / `src_pod` | For `direction=Ingress`: the peer pod when the Broker resolved the source address to one at ingest, otherwise `null` (a host-network pod, an external address, or one the Broker had not resolved yet). For `direction=Egress`: the subject pod's identity. The peer is the Broker's attribution of the address; the Evaluator matches selectors on it only if that pod still holds the address. |
+| `dst_namespace` / `dst_pod` | Mirror of above. For `direction=Egress` the peer is also `null` when the destination is a Service ClusterIP. |
 | `dst_port` / `protocol` | The flow's destination port + protocol (`"TCP"`/`"UDP"`/`"SCTP"`). |
 | `reason` | Free-text rationale from the matcher when `verdict=WouldDeny`; JSON `null` (not an empty string) for `Allow`. |
 | `observed_at` | UTC timestamp the broker stamped when the verdict was inserted (microsecond precision). |
@@ -88,6 +88,17 @@ curl 'http://localhost:9090/audit/verdicts?namespace='
 
 Returns an empty array `[]` when no rows match — never `null`. Status
 is always 200 on a successful query.
+
+Three cases are not a statement about the policy's rules (details in
+[AuditNetworkPolicy](/concepts/audit-network-policy), under limits and
+caveats):
+
+- A `WouldDeny` from a `podSelector` / `namespaceSelector` egress rule
+  whose destination is a Service ClusterIP: the destination pod is not
+  on the flow unless the dataplane rewrites it at `connect()`.
+- A `WouldDeny` from a selector rule on a flow that reached the Broker
+  before its peer's pod spec: it was evaluated once, without the peer.
+- No `Ingress` rows for UDP at all: capture is on the sending side only.
 
 ## Retention
 

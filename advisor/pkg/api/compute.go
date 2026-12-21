@@ -108,7 +108,7 @@ func getRealComputeFindings(namespace, node string) (*ComputeFindingsResponse, [
 		return nil, nil, fmt.Errorf("GetComputeFindings: received non-OK HTTP status code: %v", resp.StatusCode)
 	}
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBrokerResponseBytes))
+	body, err := io.ReadAll(limitBody(resp.Body, maxBrokerResponseBytes))
 	if err != nil {
 		log.Error().Err(err).Msg("GetComputeFindings: Error reading response body")
 		return nil, nil, err

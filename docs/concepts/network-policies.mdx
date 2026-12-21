@@ -46,7 +46,7 @@ spec:
 2. **Identifies peers** — each peer IP is resolved to a pod, Service or node when the flow is ingested and stored on the row, so a recycled IP never points at its later owner ([how peers are attributed](/concepts/peer-attribution))
 3. **Groups rules** by protocol and port
 4. **Deduplicates** to create minimal policies
-5. **Generates YAML** ready to apply
+5. **Generates YAML** for you to review: its comments say which pods the policy selects and warn when a selector will stop matching ([Which Pods a Policy Selects](/guides/generating-network-policies#which-pods-a-policy-selects))
 
 ## Host-network peers
 

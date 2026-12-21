@@ -387,6 +387,16 @@ pub struct AuditRow {
     pub last: NaiveDateTime,
 }
 
+/// The audit policies that select this workload's pods, with their
+/// verdict counts.
+///
+/// Matched on the SUBJECT of each verdict: the source of an Egress
+/// verdict, the destination of an Ingress one (the frontend reads the
+/// rows the same way, `verdictSubject` in utils/workloads.ts). A verdict
+/// also names the peer when the broker resolved it to a pod, so matching
+/// either end would report a workload as audited by a policy that only
+/// selects the pod it talks to, and charge it with that policy's
+/// would-deny count.
 const AUDIT_SQL: &str = "\
 SELECT policy_namespace, policy_name, \
        count(*) FILTER (WHERE verdict = 'Allow') AS allow, \
@@ -394,7 +404,8 @@ SELECT policy_namespace, policy_name, \
        max(observed_at) AS last \
 FROM audit_verdicts \
 WHERE observed_at >= timezone('UTC', NOW()) - make_interval(hours => $3) \
-  AND ((src_namespace = $1 AND src_pod = ANY($2)) OR (dst_namespace = $1 AND dst_pod = ANY($2))) \
+  AND ((direction = 'Egress' AND src_namespace = $1 AND src_pod = ANY($2)) \
+       OR (direction = 'Ingress' AND dst_namespace = $1 AND dst_pod = ANY($2))) \
 GROUP BY policy_namespace, policy_name \
 ORDER BY policy_namespace, policy_name \
 LIMIT $4";
@@ -7208,6 +7219,114 @@ mod live_tests {
         .unwrap();
         assert!(none.is_empty());
         reset(&mut conn, ns);
+    }
+
+    /// A verdict names both ends of a flow once the broker forwards the
+    /// peer's identity, so "this workload's pod is on the row" no longer
+    /// means "an audit policy selects this workload". Only the subject
+    /// counts: the destination of an Ingress verdict, the source of an
+    /// Egress one.
+    #[test]
+    #[ignore = "requires a live postgres (set KG_TEST_DATABASE_URL)"]
+    fn live_profile_counts_only_the_verdicts_the_workload_is_the_subject_of() {
+        let mut conn = live_conn();
+        let ns = "kgtest-profile-peer";
+        let other = "kgtest-profile-peer-web";
+        let clear_other = format!("DELETE FROM audit_verdicts WHERE policy_namespace = '{other}';");
+        reset(&mut conn, ns);
+        conn.batch_execute(&clear_other).unwrap();
+        seed(&mut conn, ns, 'c', "{}");
+        add_flow(&mut conn, ns, "kgtest-peer-1", "8080", "10.0.0.9");
+        let verdict = |policy_ns: &str,
+                       policy: &str,
+                       direction: &str,
+                       src: (&str, &str),
+                       dst: (&str, &str),
+                       verdict: &str| {
+            format!(
+                "INSERT INTO audit_verdicts (policy_uid, policy_namespace, policy_name, direction, src_namespace, \
+                   src_pod, dst_namespace, dst_pod, dst_port, protocol, observed_at, verdict) \
+                 VALUES ('u', '{policy_ns}', '{policy}', '{direction}', '{}', '{}', '{}', '{}', 8080, 'TCP', \
+                   timezone('UTC', NOW()), '{verdict}');",
+                src.0, src.1, dst.0, dst.1
+            )
+        };
+        let checkout = (ns, "checkout-1");
+        let web = (other, "web-1");
+
+        // Someone else's policies, with checkout only as the named peer:
+        // the source web's ingress policy would deny, and the destination
+        // web's egress policy would deny.
+        conn.batch_execute(&verdict(
+            other,
+            "web-ingress",
+            "Ingress",
+            checkout,
+            web,
+            "WouldDeny",
+        ))
+        .unwrap();
+        conn.batch_execute(&verdict(
+            other,
+            "web-egress",
+            "Egress",
+            web,
+            checkout,
+            "WouldDeny",
+        ))
+        .unwrap();
+        let s = load_sources(&mut conn, &key(ns)).unwrap();
+        assert_eq!(s.audit, vec![], "no audit policy selects checkout");
+        let p = build(&key(ns), &s, Utc::now());
+        let control = p
+            .controls
+            .iter()
+            .find(|c| c.control == "networkPolicy")
+            .unwrap();
+        assert_eq!(control.state, Some("unknown"), "{}", control.detail);
+        let ready = p
+            .readiness
+            .iter()
+            .find(|r| r.id == "noWouldDeny24h")
+            .unwrap();
+        assert_eq!(ready.ok, None, "{}", ready.message);
+        assert!(
+            !p.findings.iter().any(|f| f.id == "network.wouldDeny"),
+            "the peer of another workload's failing rule has no would-deny finding of its own"
+        );
+
+        // Its own policies, with the peer named on the other side.
+        conn.batch_execute(&verdict(
+            ns,
+            "checkout-egress",
+            "Egress",
+            checkout,
+            web,
+            "Allow",
+        ))
+        .unwrap();
+        conn.batch_execute(&verdict(
+            ns,
+            "checkout-ingress",
+            "Ingress",
+            web,
+            checkout,
+            "WouldDeny",
+        ))
+        .unwrap();
+        let s = load_sources(&mut conn, &key(ns)).unwrap();
+        let seen: Vec<(&str, i64, i64)> = s
+            .audit
+            .iter()
+            .map(|a| (a.policy_name.as_str(), a.allow, a.would_deny))
+            .collect();
+        assert_eq!(
+            seen,
+            vec![("checkout-egress", 1, 0), ("checkout-ingress", 0, 1)]
+        );
+
+        reset(&mut conn, ns);
+        conn.batch_execute(&clear_other).unwrap();
     }
 
     #[test]

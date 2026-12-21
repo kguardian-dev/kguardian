@@ -13,7 +13,7 @@ Before you begin, ensure you have:
 <AccordionGroup>
   <Accordion icon="kubernetes" title="Kubernetes Cluster">
     - Kubernetes v1.19 or later
-    - Linux nodes with kernel 6.2+ (for eBPF support)
+    - Linux nodes with kernel 6.2+
     - `kubectl` configured and connected to your cluster
   </Accordion>
 
@@ -40,7 +40,7 @@ Before you begin, ensure you have:
 </AccordionGroup>
 
 <Warning>
-**Kernel Version Check:** kguardian requires Linux kernel 6.2+ for eBPF functionality. Run `uname -r` on your nodes to verify.
+**Kernel Version Check:** kguardian supports Linux kernel 6.2 and newer. Run `uname -r` on your nodes to verify.
 </Warning>
 
 ## Step 1: Install kguardian
@@ -265,9 +265,9 @@ cat ./seccomp/nginx-seccomp.json
 
 ### Apply the Seccomp Profile
 
-kguardian generates the profile JSON. **Distributing the profile to each node's `/var/lib/kubelet/seccomp/` directory is the user's responsibility** — kguardian does not push profiles to nodes today.
+kguardian generates the profile JSON. With the chart's default `seccomp.distribute: false`, **getting the profile into each node's `/var/lib/kubelet/seccomp/` directory is your responsibility**. Turn `seccomp.distribute` on and the Controller writes the file on every node for each `SeccompProfile` CR you apply: see [Distributing Seccomp Profiles](/guides/distributing-seccomp-profiles).
 
-Recommended distribution options:
+Distribution options without `seccomp.distribute`:
 
 - **[Security Profiles Operator (SPO)](https://github.com/kubernetes-sigs/security-profiles-operator)** — Wrap the generated JSON in a `SeccompProfile` CRD; SPO's DaemonSet writes it to the kubelet seccomp directory on every node. See the SPO docs for the CRD schema and DaemonSet behavior.
 - **A custom hostPath DaemonSet** — Mount `/var/lib/kubelet/seccomp/` and copy the profile in. Suitable if you do not want a separate operator.

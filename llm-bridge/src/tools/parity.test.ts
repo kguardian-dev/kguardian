@@ -102,10 +102,14 @@ const COMPUTE_TOOLS = new Set(["get_pod_compute", "get_compute_findings", "get_n
 // Both generate_* tools now run IN-PROCESS rather than proxying to the
 // advisor. Their output correctness is proven exhaustively by the G2 generator
 // fixture tests (seccomp.fixture.test.ts, networkpolicy.fixture.test.ts) which
-// lock every path to the advisor goldens. Here we only assert the tool wiring
-// executes without error against the fixture backend — the broker DATA tools
-// keep the strict semantic golden comparison below.
-const GENERATED_TOOLS = new Set(["generate_network_policy", "generate_seccomp_profile"]);
+// lock every path to the advisor goldens. For generate_network_policy we only
+// assert the tool wiring executes without error against the fixture backend —
+// the broker DATA tools keep the strict semantic golden comparison below.
+// generate_seccomp_profile is compared like a data tool: its result is JSON
+// with a contract of its own (profile, capture tier, mode), and the fixture
+// pod record carries no capture_level, so the golden pins the default that
+// matters: an unknown tier is audit-only.
+const GENERATED_TOOLS = new Set(["generate_network_policy"]);
 
 let server: http.Server;
 

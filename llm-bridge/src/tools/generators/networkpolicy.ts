@@ -13,9 +13,13 @@ import { log } from "../../logger.js";
 // (resolveTrafficIdentity).
 
 export interface PeerIdentity {
-  // Service selector (priority 1) or pod labels (priority 2); null → external CIDR.
+  // Service selector (priority 1) or a pod's selector labels (priority 2: its
+  // workload's stored selector, else its own labels); null → external CIDR.
   selector?: Record<string, string>;
   namespace?: string;
+  // Pod peers selected by their own labels only, and only from a resolver
+  // made with selectorNotes: the line rendered above the rule.
+  selectorNote?: string;
   // Host-network pod (broker host_network === true). Takes precedence over
   // selector: its labels select nothing the CNI can see, so the peer is
   // rendered as the observed node IP (NetworkPolicy ipBlock) or the host
@@ -64,6 +68,11 @@ export interface BrokerServicePort {
 export interface BrokerPodListEntry {
   pod_name?: string; pod_namespace?: string; pod_ip?: string; host_network?: boolean | null;
   node_name?: string; workload_name?: string; is_dead?: boolean;
+  workload_kind?: string | null;
+  // The owning workload's spec.selector.matchLabels, stored by the controller
+  // for Deployment / StatefulSet / DaemonSet owners; null for any other pod.
+  // Free-form JSON on the broker, hence unknown (see usableWorkloadSelector).
+  workload_selector_labels?: unknown;
   pod_ips?: string[] | null; time_stamp?: string | null; started_at?: string | null;
   pod_obj?: { metadata?: { uid?: string; labels?: Record<string, string> }; spec?: { nodeName?: string; containers?: { ports?: BrokerContainerPort[] | null }[] | null } };
 }
@@ -154,6 +163,11 @@ export interface PodInfo {
   namespace: string;
   ip: string;
   labels: Record<string, string>;
+  // broker workload_selector_labels for the TARGET pod. When usable it is the
+  // policy's selector and `labels` is not used (see targetSelector).
+  workloadSelectorLabels?: unknown;
+  // broker workload_kind, beside `workload`: names the workload in the note.
+  workloadKind?: string | null;
   // broker host_network for the TARGET pod: true ⇒ the policy is headed by a
   // WARNING (no selector can select a host-network pod). null/undefined/false
   // ⇒ unchanged output.
@@ -210,6 +224,132 @@ function hostTargetWarning(pod: PodInfo, kind: string, selector: string): string
 // Both entities: `host` is the local node, `remote-node` every other node,
 // and the peer may sit on either.
 const HOST_ENTITIES = ["host", "remote-node"];
+
+// ---- Selector labels ---------------------------------------------------------
+//
+// A selector is only as stable as the labels in it. The broker record carries
+// the owning workload's selector (workload_selector_labels) for Deployment,
+// StatefulSet and DaemonSet pods: it is the same across rollouts and is used
+// whenever it is usable. A policy built on it applies to every pod carrying
+// those labels although its rules come from one pod's traffic; the header
+// says so.
+//
+// Any other pod (a Job or CronJob run, an Argo Rollouts pod, a pod owned by
+// an operator's own kind, one whose owner lookup failed) is selected by its
+// own labels, exactly as before. No label is taken out: what is left can be
+// shared with other workloads, and a selector that matches more pods than the
+// one observed is worse than one that stops matching. Such a selector does
+// stop matching when one of its labels changes, as pod-template-hash does on
+// every rollout (issue #1494), so the policy says so: a WARNING block in the
+// header for the target, a line above the rule for a peer. The peer's line is
+// a WARNING when its labels include a known per-revision key: when that label
+// changes, traffic that was observed is denied.
+//
+// The notes are opt-in (SelectorNoteOptions). The tool handler asks for them;
+// a bare generator call emits none, which is the output the goldens shared
+// with the broker pin. Mirrors advisor pkg/network/selector_labels.go and
+// frontend utils/selectorLabels.ts: identical choice, identical wording,
+// because test/fixtures/generators/networkpolicy/selector_labels.json pins
+// all three.
+
+/** Ask the generators and the peer resolver to say what each selector is. */
+export interface SelectorNoteOptions { selectorNotes?: boolean }
+
+// Label keys known to name one pod, run or revision rather than a workload:
+// the broker's INSTANCE_LABELS (profile_export.rs), the Argo Rollouts hash and
+// the Job labels. The list decides what a WARNING names and whether a stored
+// selector is trusted. It never changes which labels a selector is built from.
+export const REVISION_LABEL_KEYS: ReadonlySet<string> = new Set([
+  "pod-template-hash",
+  "rollouts-pod-template-hash",
+  "controller-revision-hash",
+  "pod-template-generation",
+  "statefulset.kubernetes.io/pod-name",
+  "apps.kubernetes.io/pod-index",
+  "controller-uid",
+  "batch.kubernetes.io/controller-uid",
+  "job-name",
+  "batch.kubernetes.io/job-name",
+  "batch.kubernetes.io/job-completion-index",
+]);
+
+/** The known per-revision keys among `labels`, sorted. */
+export function revisionKeysIn(labels: Record<string, string>): string[] {
+  return Object.keys(labels).filter((k) => REVISION_LABEL_KEYS.has(k)).sort(bytewise);
+}
+
+/**
+ * A stored workload selector that can be used as a selector for a pod with
+ * these labels, or null: a non-empty JSON object whose values are all
+ * strings, that names no per-revision key, and that the pod's own labels
+ * contain, key for key and value for value. It is used whole or not at all,
+ * since dropping the entries that do not parse would leave one that matches
+ * more pods. A ReplicaSet's own selector carries pod-template-hash, and one
+ * that reached the record would be no more stable than the pod's labels. A
+ * selector the pod's labels do not contain does not select the pod, whatever
+ * the record says: the labels changed after it was stored, or the record
+ * holds no labels to check it against.
+ */
+export function usableWorkloadSelector(v: unknown, podLabels: Record<string, string> | null | undefined): Record<string, string> | null {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return null;
+  const entries = Object.entries(v);
+  if (entries.length === 0) return null;
+  if (entries.some(([k, val]) => typeof val !== "string" || REVISION_LABEL_KEYS.has(k) || podLabels?.[k] !== val)) return null;
+  return v as Record<string, string>;
+}
+
+interface TargetSelector { labels: Record<string, string>; fromWorkload: boolean }
+
+// The labels the policy's own selector is built from: the stored workload
+// selector when usable, else the pod's labels as they are (possibly none).
+function targetSelector(pod: PodInfo): TargetSelector {
+  const stored = usableWorkloadSelector(pod.workloadSelectorLabels, pod.labels);
+  return stored ? { labels: stored, fromWorkload: true } : { labels: pod.labels, fromWorkload: false };
+}
+
+// " Deployment/web", " web" when the kind is unknown, "" when neither is.
+const workloadRef = (kind: string | null | undefined, name: string | undefined): string =>
+  (kind && name ? ` ${kind}/${name}` : name ? ` ${name}` : "");
+
+// The header block saying what the target's selector is. Line breaks are
+// fixed so every generator emits the same lines.
+function targetSelectorComments(pod: PodInfo, sel: TargetSelector): string[] {
+  const who = `${pod.namespace}/${pod.name}`;
+  if (sel.fromWorkload) {
+    return [
+      `${who} is selected by the selector of its workload${workloadRef(pod.workloadKind, pod.workload)}, so this policy applies to every pod carrying those labels.`,
+      "Its rules come from the traffic observed on this one pod. Generate and apply the other pods' policies with it:",
+      "traffic that only another of those pods makes is denied until that pod's policy allows it.",
+    ];
+  }
+  if (Object.keys(sel.labels).length === 0) {
+    return [
+      `WARNING: ${who} has no labels and no usable workload selector, so the selector below is empty.`,
+      "An empty selector selects every pod in the namespace: applied as it is, this policy restricts all of them.",
+      "Label the pod template and generate again.",
+    ];
+  }
+  const keys = revisionKeysIn(sel.labels);
+  return [
+    `WARNING: ${who} has no usable workload selector, so this policy selects it by all of its own labels`,
+    keys.length > 0
+      ? `and stops matching when any of them changes. These change with every rollout, run or pod: ${keys.join(", ")}.`
+      : "and stops matching when any of them changes (a version, chart or role label, for example).",
+    "Edit the selector down to labels that are stable and select only this workload before applying.",
+  ];
+}
+
+// The line above a rule whose pod peer is selected by its own labels. A
+// WARNING when those labels include a known per-revision key: the rule then
+// stops matching at the peer's next rollout or run, and traffic that was
+// observed is denied.
+function peerSelectorComment(pod: BrokerPodListEntry, labels: Record<string, string>): string {
+  const who = `peer ${pod.pod_namespace ?? ""}/${pod.pod_name ?? ""}`;
+  const keys = revisionKeysIn(labels);
+  return keys.length > 0
+    ? `WARNING: ${who} has no usable workload selector and is selected by all of its own labels. These change with every rollout, run or pod: ${keys.join(", ")}; the rule then stops matching and this traffic is denied`
+    : `${who} has no usable workload selector and is selected by all of its own labels; the rule stops matching when any of them changes`;
+}
 
 // A policy port: a number, or a named container port (a named targetPort).
 interface Port { port: number | string; protocol: string }
@@ -551,9 +691,10 @@ function peerCIDR(ip: string): string | null {
 // pods, which yields one ipBlock per backend node IP (the post-DNAT
 // destinations — never the ClusterIP). null ⇒ drop the rule. `comment` is
 // non-empty for host-network peers, which are pinned by node IP (no
-// namespaceSelector) because no podSelector can match them, and for
-// unattributed peers (pinned by IP because no pod can be proven to have held
-// it at flow time; `at` is the newest row time_stamp, quoted verbatim).
+// namespaceSelector) because no podSelector can match them, for unattributed
+// peers (pinned by IP because no pod can be proven to have held it at flow
+// time; `at` is the newest row time_stamp, quoted verbatim), and for a pod
+// peer selected by its own labels when the resolver was asked for notes.
 function standardPeer(ip: string, id: PeerIdentity | null, at: string): { peers: Record<string, unknown>[]; comment: string } | null {
   if (id?.unattributed) {
     const cidr = peerCIDR(ip);
@@ -574,7 +715,7 @@ function standardPeer(ip: string, id: PeerIdentity | null, at: string): { peers:
         podSelector: { matchLabels: id.selector },
         namespaceSelector: { matchLabels: { "kubernetes.io/metadata.name": id.namespace ?? "" } },
       }],
-      comment: "",
+      comment: id.selectorNote ?? "",
     };
   }
   const cidr = peerCIDR(ip);
@@ -603,11 +744,13 @@ export async function generateNetworkPolicy(
 }
 
 export async function generateNetworkPolicyWithComments(
-  pod: PodInfo, traffic: TrafficRow[], resolve: PeerResolver,
+  pod: PodInfo, traffic: TrafficRow[], resolve: PeerResolver, opts: SelectorNoteOptions = {},
 ): Promise<GeneratedPolicy> {
   const { ingress, egress } = await processTrafficRules(traffic, pod, resolve);
   const comments = newComments();
   if (pod.hostNetwork === true) comments.header.push(...hostTargetWarning(pod, "NetworkPolicy", "podSelector"));
+  const target = targetSelector(pod);
+  if (opts.selectorNotes) comments.header.push(...targetSelectorComments(pod, target));
 
   if (ingress.length === 0 && egress.length === 0) {
     return {
@@ -616,13 +759,13 @@ export async function generateNetworkPolicyWithComments(
         metadata: { name: `${pod.name}-standard-policy-deny-all`, namespace: pod.namespace, labels: standardLabels(pod.name, "standard-policy-deny-all") },
         // No empty ingress/egress arrays: the advisor's Go type omitempties them,
         // so the emitted YAML carries only policyTypes for a default-deny.
-        spec: { podSelector: { matchLabels: pod.labels }, policyTypes: ["Ingress", "Egress"] },
+        spec: { podSelector: { matchLabels: target.labels }, policyTypes: ["Ingress", "Egress"] },
       },
       comments,
     };
   }
 
-  const spec: Record<string, unknown> = { podSelector: { matchLabels: pod.labels }, policyTypes: [] as string[] };
+  const spec: Record<string, unknown> = { podSelector: { matchLabels: target.labels }, policyTypes: [] as string[] };
   const types: string[] = [];
   // The policyType is driven by the direction being OBSERVED, not by the rule
   // list surviving: if every peer in a direction dropped out (unparseable IPs),
@@ -657,7 +800,7 @@ const k8sPrefixed = (labels: Record<string, string>): Record<string, string> =>
 
 // Exactly one of endpoints / entities / cidr is set; none when the IP is
 // unparseable (ciliumRules drops the rule, since a Cilium rule with no peer
-// field selects ALL peers). `comment` is set only for host-network peers.
+// field selects ALL peers). `comment` is the line above the rule, "" for none.
 interface CiliumPeer { endpoints?: unknown[]; entities?: string[]; cidr?: string[]; comment: string }
 
 // Cilium attaches every pod endpoint's namespace as this (source-prefixed)
@@ -694,7 +837,7 @@ function ciliumPeer(ip: string, id: PeerIdentity | null, at: string, policyNames
     return { entities: [...HOST_ENTITIES], comment: hostPeerComment(id, ip, "endpointSelector") };
   }
   if (id && id.selector && Object.keys(id.selector).length > 0) {
-    return { endpoints: [{ matchLabels: peerEndpointSelector(id.selector, id.namespace, policyNamespace) }], comment: "" };
+    return { endpoints: [{ matchLabels: peerEndpointSelector(id.selector, id.namespace, policyNamespace) }], comment: id.selectorNote ?? "" };
   }
   const cidr = peerCIDR(ip);
   return cidr === null ? { comment: "" } : { cidr: [cidr], comment: "" };
@@ -749,12 +892,14 @@ export async function generateCiliumPolicy(
 }
 
 export async function generateCiliumPolicyWithComments(
-  pod: PodInfo, traffic: TrafficRow[], resolve: PeerResolver,
+  pod: PodInfo, traffic: TrafficRow[], resolve: PeerResolver, opts: SelectorNoteOptions = {},
 ): Promise<GeneratedPolicy> {
   const { ingress, egress } = await processTrafficRules(traffic, pod, resolve);
-  const endpointSelector = { matchLabels: k8sPrefixed(pod.labels) };
+  const target = targetSelector(pod);
+  const endpointSelector = { matchLabels: k8sPrefixed(target.labels) };
   const comments = newComments();
   if (pod.hostNetwork === true) comments.header.push(...hostTargetWarning(pod, "CiliumNetworkPolicy", "endpointSelector"));
+  if (opts.selectorNotes) comments.header.push(...targetSelectorComments(pod, target));
 
   const ingressRules = ciliumRules(ingress, "ingress", comments.ingress, pod.namespace);
   const egressRules = ciliumRules(egress, "egress", comments.egress, pod.namespace);
@@ -894,8 +1039,10 @@ function podHoldsIP(p: BrokerPodListEntry, ip: string): boolean {
   return p.pod_ip === ip || (p.pod_ips ?? []).includes(ip);
 }
 
-/** The policy identity of a pod record: host-network, labels, or null (CIDR). */
-export function podIdentity(pod: BrokerPodListEntry): PeerIdentity | null {
+/** The policy identity of a pod record: host-network, its workload's stored
+ *  selector, its own labels, or null (CIDR). With selectorNotes an identity
+ *  built from the pod's own labels carries the line that says so. */
+export function podIdentity(pod: BrokerPodListEntry, opts: SelectorNoteOptions = {}): PeerIdentity | null {
   if (pod.host_network === true) {
     return {
       hostNetwork: true, namespace: pod.pod_namespace, podName: pod.pod_name,
@@ -903,7 +1050,11 @@ export function podIdentity(pod: BrokerPodListEntry): PeerIdentity | null {
     };
   }
   const labels = pod.pod_obj?.metadata?.labels;
-  if (labels && Object.keys(labels).length > 0) return { selector: labels, namespace: pod.pod_namespace };
+  const stored = usableWorkloadSelector(pod.workload_selector_labels, labels);
+  if (stored) return { selector: stored, namespace: pod.pod_namespace };
+  if (labels && Object.keys(labels).length > 0) {
+    return { selector: labels, namespace: pod.pod_namespace, ...(opts.selectorNotes && { selectorNote: peerSelectorComment(pod, labels) }) };
+  }
   return null;
 }
 
@@ -930,9 +1081,10 @@ const UNATTRIBUTED: PeerIdentity = { unattributed: true };
 /**
  * makePeerResolver builds the PeerResolver the generators consume from the
  * broker reads. Results are memoised per (ip, stored identity, time_stamp) so
- * a pod with thousands of flows to one peer costs one resolution.
+ * a pod with thousands of flows to one peer costs one resolution. `opts` is
+ * handed to podIdentity.
  */
-export function makePeerResolver(lookup: PeerLookup): PeerResolver {
+export function makePeerResolver(lookup: PeerLookup, opts: SelectorNoteOptions = {}): PeerResolver {
   const cache = new Map<string, Promise<PeerIdentity | null>>();
   let listing: Promise<BrokerPodListEntry[]> | null = null;
   const pods = (): Promise<BrokerPodListEntry[]> => {
@@ -975,7 +1127,7 @@ export function makePeerResolver(lookup: PeerLookup): PeerResolver {
         log.warn(`stored peer ${s.namespace}/${s.name} (${s.kind}) for IP ${ip} is no longer known; pinning the IP`);
         return UNATTRIBUTED;
       }
-      return podIdentity(pod);
+      return podIdentity(pod, opts);
     }
     if (s.kind === "service") {
       const svc = await serviceByIP(ip);
@@ -1007,7 +1159,7 @@ export function makePeerResolver(lookup: PeerLookup): PeerResolver {
       log.warn(`every pod that held IP ${ip} started after the flow at ${timeStamp}; leaving the peer unattributed`);
       return UNATTRIBUTED;
     }
-    return podIdentity(chosen);
+    return podIdentity(chosen, opts);
   };
 
   return (ip, row) => {

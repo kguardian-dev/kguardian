@@ -364,7 +364,7 @@ customManager in .github/renovate.json5 matches this exact line).
 {{- $ui := $uw.image | default dict -}}
 {{- $d := dict "enabled" false "epoch" 1 "grants" true "retentionDays" 14 "maxEpoch" 1000 "maxHoldSeconds" 7200 "scanTimeoutSeconds" 600 "maxFiles" 2000000 "maxComponents" 50000 "minScanIntervalSeconds" 30 "pressureThreshold" 40 "maxPressureDeferSeconds" 1800 "readOnlyClone" false -}}
 {{- $dw := dict "memoryLimit" "640Mi" "tmpLimit" "192Mi" "logLevel" "info" "resources" (dict "requests" (dict "cpu" "50m" "memory" "512Mi") "limits" (dict "cpu" "500m" "memory" "1Gi")) "seLinuxOptions" (dict "type" "container_t" "level" "s0-s0:c0.c1023") "appArmorProfile" (dict) -}}
-{{- $di := dict "repository" "ghcr.io/kguardian-dev/kguardian/cataloger" "pullPolicy" "IfNotPresent" "tag" "v0.1.1" "sha" "" -}}
+{{- $di := dict "repository" "ghcr.io/kguardian-dev/kguardian/cataloger" "pullPolicy" "IfNotPresent" "tag" "v0.1.4" "sha" "" -}}
 {{- $v := dict -}}
 {{- range $k, $def := $d -}}
 {{- $_ := set $v $k (ternary (get $u $k) $def (and (hasKey $u $k) (not (kindIs "invalid" (get $u $k))))) -}}
@@ -539,6 +539,148 @@ Usage: {{- include "kguardian.aiEndpointEnv" . | nindent 12 }}
 {{- end -}}
 
 {{/*
+Whether an image is one the chart can tell the version of, and whether that
+version is at or below a given release. Used to refuse a value that the image
+about to be deployed would ignore.
+
+The image is resolved the way the Deployments resolve it: `image.sha` wins and
+pins a digest, otherwise `image.tag` is used (there is no chart-wide default
+and no appVersion fallback in this chart). A digest, and a tag that is not a
+version (latest, main, a PR or sha build), say nothing about what the image
+contains, so they are "unknown" and the caller lets them through. A version
+is compared on its three numbers, so 1.13.2-rc.1 counts as 1.13.2.
+
+Prints "unknown", "old" (at or below `max`) or "new".
+Usage: include "kguardian.imageAge" (dict "image" .Values.llmBridge.image "max" "1.13.2")
+*/}}
+{{- define "kguardian.imageAge" -}}
+{{- $image := .image | default dict -}}
+{{- $re := "^v?([0-9]+)\\.([0-9]+)\\.([0-9]+)([-+].*)?$" -}}
+{{- $tag := $image.tag | default "" | toString | trim -}}
+{{- if or $image.sha (not (regexMatch $re $tag)) -}}
+unknown
+{{- else -}}
+{{- $have := list (regexReplaceAll $re $tag "${1}" | int64) (regexReplaceAll $re $tag "${2}" | int64) (regexReplaceAll $re $tag "${3}" | int64) -}}
+{{- $max := list (regexReplaceAll $re .max "${1}" | int64) (regexReplaceAll $re .max "${2}" | int64) (regexReplaceAll $re .max "${3}" | int64) -}}
+{{- $older := or (lt (index $have 0) (index $max 0)) (and (eq (index $have 0) (index $max 0)) (or (lt (index $have 1) (index $max 1)) (and (eq (index $have 1) (index $max 1)) (le (index $have 2) (index $max 2))))) -}}
+{{- if $older -}}old{{- else -}}new{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Refuses the render when a value is set and the image that has to honour it is
+a release that ignores it. Without this the chart would deploy the setting
+onto an image that never reads it: the values file says the route takes a
+token, or the list is enforced, and nothing does. An image the chart cannot
+tell the version of (see kguardian.imageAge) renders: NOTES then say it was
+not checked.
+Usage: include "kguardian.requireImageNewerThan" (dict "image" .Values.llmBridge.image "key" "llmBridge.image" "name" "llm-bridge" "max" "1.13.2" "value" "ai.allowedModels" "effect" "ignore ALLOWED_MODELS, so the list would not be enforced")
+*/}}
+{{- define "kguardian.requireImageNewerThan" -}}
+{{- if eq (include "kguardian.imageAge" (dict "image" .image "max" .max)) "old" -}}
+{{- fail (printf "%s is set, but %s.tag is %s, and %s v%s and older %s. Needed: %s image newer than v%s. Set %s.tag to a newer release, or unset %s. (A tag that is not a version, and an image pinned with %s.sha, are not checked.)" .value .key (toString .image.tag) .name .max .effect .name .max .key .value .key) -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+The model allowlist: ai.allowedModels checked and joined with commas, or
+nothing when no id is listed. These are the ids a chat request may name; the
+llm-bridge reads them as ALLOWED_MODELS. Used by the env helper below and by
+NOTES, so both report the list the bridge is given.
+
+The bridge must be new enough to read the variable: llm-bridge v1.13.2 and
+older ignore it and pass every model through. With a list set, the render is
+refused when llmBridge.image.tag is such a version (kguardian.imageAge says
+what the chart can and cannot tell). A bridge that enforces the list prints
+it at startup, as "Models a request may name: ...".
+
+Accepts a list of non-empty strings, or one string split on commas and line
+breaks (a `--set` value, a comma-separated string, a YAML block scalar), with
+blank pieces dropped. Anything else fails the render. A number, a boolean, a
+null or a map would otherwise be written out as "123", "true", "<nil>" or
+"map[a:1]", an id no request can name: the list would allow less than was
+written, or nothing, without a word. An entry holding a comma or whitespace
+is the same mistake, since the bridge splits ALLOWED_MODELS on commas.
+
+Each id must also be one the bridge accepts in a request: at most 200
+characters of letters, digits and . _ : / @ + -, with no "..". That is the
+bridge's own rule (ModelSchema in llm-bridge/src/types/index.ts); keep the
+two in step. An entry outside it would render and then match nothing.
+
+llmBridge.env must not set ALLOWED_MODELS as well: it renders after this
+entry, so its list would be the one the bridge enforces while NOTES report
+this one. Refused rather than rendered.
+Usage: {{- with include "kguardian.allowedModels" . }}
+*/}}
+{{- define "kguardian.allowedModels" -}}
+{{- $raw := .Values.ai.allowedModels -}}
+{{- $want := "ai.allowedModels must be a list of model ids, each a non-empty string, or one string of ids separated by commas or line breaks" -}}
+{{- $rule := "is not a model id the llm-bridge accepts in a request: at most 200 characters of letters, digits and . _ : / @ + -, with no \"..\"" -}}
+{{- $id := "^[A-Za-z0-9._:/@+-]{1,200}$" -}}
+{{- $models := list -}}
+{{- if kindIs "invalid" $raw -}}
+{{- /* unset: `helm upgrade --reuse-values` from a release without the key */ -}}
+{{- else if kindIs "string" $raw -}}
+{{- range regexSplit "[,\\r\\n]" $raw -1 -}}
+{{- $model := trim . -}}
+{{- if regexMatch "\\s" $model -}}
+{{- fail (printf "%s; %q has whitespace inside it. Separate ids with commas or line breaks." $want $model) -}}
+{{- end -}}
+{{- if $model -}}
+{{- if or (not (regexMatch $id $model)) (contains ".." $model) -}}
+{{- fail (printf "ai.allowedModels: %q %s." (trunc 60 $model) $rule) -}}
+{{- end -}}
+{{- $models = append $models $model -}}
+{{- end -}}
+{{- end -}}
+{{- else if kindIs "slice" $raw -}}
+{{- range $i, $entry := $raw -}}
+{{- if not (kindIs "string" $entry) -}}
+{{- fail (printf "%s; entry %d is not a string (%v). If it is a model id, quote it." $want (add $i 1) $entry) -}}
+{{- end -}}
+{{- $model := trim $entry -}}
+{{- if not $model -}}
+{{- fail (printf "%s; entry %d is empty." $want (add $i 1)) -}}
+{{- end -}}
+{{- if regexMatch "[,\\s]" $model -}}
+{{- fail (printf "%s; entry %d (%q) holds a comma or whitespace. Give each id its own entry." $want (add $i 1) $model) -}}
+{{- end -}}
+{{- if or (not (regexMatch $id $model)) (contains ".." $model) -}}
+{{- fail (printf "ai.allowedModels: entry %d (%q) %s." (add $i 1) (trunc 60 $model) $rule) -}}
+{{- end -}}
+{{- $models = append $models $model -}}
+{{- end -}}
+{{- else -}}
+{{- fail (printf "%s; got %v. If it is a model id, quote it (--set-string with helm --set)." $want $raw) -}}
+{{- end -}}
+{{- if $models -}}
+{{- range (.Values.llmBridge.env | default list) -}}
+{{- if kindIs "map" . -}}
+{{- if eq (toString .name) "ALLOWED_MODELS" -}}
+{{- fail "ai.allowedModels is set and llmBridge.env also sets ALLOWED_MODELS. The chart sets that variable itself from ai.allowedModels, and the llmBridge.env entry renders after it, so the llm-bridge would enforce that list instead while NOTES report the chart's. Remove ALLOWED_MODELS from llmBridge.env, or leave ai.allowedModels empty and keep setting it by hand." -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- include "kguardian.requireImageNewerThan" (dict "image" .Values.llmBridge.image "key" "llmBridge.image" "name" "llm-bridge" "max" "1.13.2" "value" "ai.allowedModels" "effect" "ignore ALLOWED_MODELS, so the list would not be enforced") -}}
+{{- end -}}
+{{- join "," $models -}}
+{{- end -}}
+
+{{/*
+Model allowlist env: ALLOWED_MODELS from the list above. With nothing listed
+it emits nothing, so a default install renders the env block it rendered
+before and the bridge keeps passing any model through. Not tied to
+ai.provider: the bridge checks the list whichever provider serves the request.
+Usage: {{- with include "kguardian.allowedModelsEnv" . }}{{ . | nindent 12 }}{{- end }}
+*/}}
+{{- define "kguardian.allowedModelsEnv" -}}
+{{- with include "kguardian.allowedModels" . -}}
+- name: ALLOWED_MODELS
+  value: {{ . | quote }}
+{{- end -}}
+{{- end -}}
+
+{{/*
 MCP endpoint env. Emits nothing unless ai.mcp.enabled, so /mcp is not routed
 at all on a default install and the path 404s.
 
@@ -587,6 +729,69 @@ Usage: {{- include "kguardian.mcpEnv" . | nindent 12 }}
 {{- if $limit }}
 - name: MCP_RATE_LIMIT_PER_MIN
   value: {{ $limit | quote }}
+{{- end }}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Chat route token env: CHAT_AUTH_TOKEN from the Secret named by
+ai.chat.auth.existingSecret. Emits nothing unless that is set (whitespace
+counts as empty), so the chat route stays open on an existing install and
+both env blocks render exactly as they did before the key existed.
+
+Included by the llm-bridge Deployment, which then requires the token on
+/api/chat/stream, and by the frontend Deployment, whose /llm-api proxy sends
+it. One helper for both, so the two ends cannot be pointed at different
+Secrets or keys.
+
+Both images must read the variable. llm-bridge v1.13.2 and older ignore it,
+which leaves the route open with the Secret mounted; frontend v1.21.1 and
+older never send it, so the assistant gets 401s. With the Secret named, the
+render is refused when either tag is such a version (kguardian.imageAge says
+what the chart can and cannot tell).
+
+Not `optional: true`, for the reason given for MCP_AUTH_TOKEN above: the
+bridge reads an unset variable as "no auth", so a typo in the Secret name
+would leave the route open. Without `optional` a new pod fails to start.
+
+That does not cover a Secret that exists and holds an empty value: the pod
+starts and the bridge again reads "no auth". With `required` (the llm-bridge)
+the helper adds CHAT_AUTH_REQUIRED=true, and the bridge then refuses to start
+without a usable token. The frontend does not get it: with no token it sends
+none and the bridge answers 401, which is closed already.
+
+llmBridge.env must not set either variable as well. Kubernetes keeps the last
+entry of a duplicated name, and llmBridge.env renders last: its
+CHAT_AUTH_TOKEN would replace the Secret's on the llm-bridge alone, leaving
+the frontend sending a token the bridge no longer accepts, and its
+CHAT_AUTH_REQUIRED would switch the flag off. Refused rather than rendered.
+
+ai.chat is read through `default dict` because `helm upgrade --reuse-values`
+from a release that predates the key passes no ai.chat at all.
+Usage: {{- with include "kguardian.chatAuthEnv" (dict "root" $ "required" true) }}{{ . | nindent 12 }}{{- end }}
+*/}}
+{{- define "kguardian.chatAuthEnv" -}}
+{{- $root := .root -}}
+{{- $auth := ($root.Values.ai.chat | default dict).auth | default dict -}}
+{{- $secret := $auth.existingSecret | default "" | toString | trim -}}
+{{- if $secret -}}
+{{- range ($root.Values.llmBridge.env | default list) -}}
+{{- if kindIs "map" . -}}
+{{- if has (toString .name) (list "CHAT_AUTH_TOKEN" "CHAT_AUTH_REQUIRED") -}}
+{{- fail (printf "ai.chat.auth.existingSecret is set and llmBridge.env also sets %s. The chart sets that variable itself when the Secret is named: the token on the llm-bridge and the frontend, the flag on the llm-bridge. An entry in llmBridge.env would override it on the llm-bridge alone, leaving the frontend sending a token the bridge no longer accepts, or the bridge open on an empty Secret value. Remove %s from llmBridge.env." .name .name) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- include "kguardian.requireImageNewerThan" (dict "image" $root.Values.llmBridge.image "key" "llmBridge.image" "name" "llm-bridge" "max" "1.13.2" "value" "ai.chat.auth.existingSecret" "effect" "ignore CHAT_AUTH_TOKEN, so the chat route would stay open") -}}
+{{- include "kguardian.requireImageNewerThan" (dict "image" $root.Values.frontend.image "key" "frontend.image" "name" "frontend" "max" "1.21.1" "value" "ai.chat.auth.existingSecret" "effect" "do not send CHAT_AUTH_TOKEN, so the assistant would get 401s") -}}
+- name: CHAT_AUTH_TOKEN
+  valueFrom:
+    secretKeyRef:
+      name: {{ $secret | quote }}
+      key: {{ $auth.secretKey | default "token" | toString | quote }}
+{{- if .required }}
+- name: CHAT_AUTH_REQUIRED
+  value: "true"
 {{- end }}
 {{- end -}}
 {{- end -}}

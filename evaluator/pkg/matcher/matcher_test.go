@@ -1,6 +1,7 @@
 package matcher
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -27,6 +28,16 @@ func newLookup() *fakeLookup {
 func (l *fakeLookup) addPod(ns, name string, lbls map[string]string) {
 	l.pods[ns+"/"+name] = &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name, Labels: lbls},
+	}
+}
+
+// addPodAt is addPod for a pod that has to hold an address: the matcher
+// takes a named peer to be the peer only when the pod holds the address
+// the flow carries on that side.
+func (l *fakeLookup) addPodAt(ns, name, ip string, lbls map[string]string) {
+	l.pods[ns+"/"+name] = &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name, Labels: lbls},
+		Status:     corev1.PodStatus{PodIP: ip, PodIPs: []corev1.PodIP{{IP: ip}}},
 	}
 }
 
@@ -97,7 +108,7 @@ func TestMatch_DefaultDenyIngress_NoRules(t *testing.T) {
 func TestMatch_AllowFromMatchingPodSelector(t *testing.T) {
 	lookup := newLookup()
 	lookup.addPod("prod", "web-1", map[string]string{"app": "web"})
-	lookup.addPod("prod", "client-1", map[string]string{"app": "client", "tier": "frontend"})
+	lookup.addPodAt("prod", "client-1", "10.0.0.2", map[string]string{"app": "client", "tier": "frontend"})
 
 	p := policy("prod", "web-allow-frontend", networkingv1.NetworkPolicySpec{
 		PodSelector: selectMatchLabels(map[string]string{"app": "web"}),
@@ -115,6 +126,7 @@ func TestMatch_AllowFromMatchingPodSelector(t *testing.T) {
 	flow := Flow{
 		SrcPodNamespace: "prod", SrcPodName: "client-1",
 		DstPodNamespace: "prod", DstPodName: "web-1",
+		SrcIP:   "10.0.0.2",
 		DstPort: 8080, Protocol: ProtocolTCP,
 	}
 
@@ -184,7 +196,7 @@ func TestMatch_DenyOnPortMismatch(t *testing.T) {
 func TestMatch_AllowFromMatchingNamespaceSelector(t *testing.T) {
 	lookup := newLookup()
 	lookup.addPod("prod", "web-1", map[string]string{"app": "web"})
-	lookup.addPod("monitoring", "prom-1", map[string]string{"app": "prometheus"})
+	lookup.addPodAt("monitoring", "prom-1", "10.0.1.9", map[string]string{"app": "prometheus"})
 	lookup.addNamespace("monitoring", map[string]string{"team": "platform"})
 
 	p := policy("prod", "web-allow-platform-ns", networkingv1.NetworkPolicySpec{
@@ -202,6 +214,7 @@ func TestMatch_AllowFromMatchingNamespaceSelector(t *testing.T) {
 	flow := Flow{
 		SrcPodNamespace: "monitoring", SrcPodName: "prom-1",
 		DstPodNamespace: "prod", DstPodName: "web-1",
+		SrcIP:   "10.0.1.9",
 		DstPort: 9090, Protocol: ProtocolTCP,
 	}
 
@@ -326,7 +339,7 @@ func TestMatch_PolicyTypesInferredFromRules(t *testing.T) {
 	// Ingress and Egress are evaluated.
 	lookup := newLookup()
 	lookup.addPod("prod", "web-1", map[string]string{"app": "web"})
-	lookup.addPod("prod", "db-1", map[string]string{"app": "db"})
+	lookup.addPodAt("prod", "db-1", "10.0.0.3", map[string]string{"app": "db"})
 
 	p := policy("prod", "web-allow-db-egress-only", networkingv1.NetworkPolicySpec{
 		PodSelector: selectMatchLabels(map[string]string{"app": "web"}),
@@ -343,6 +356,7 @@ func TestMatch_PolicyTypesInferredFromRules(t *testing.T) {
 	flow := Flow{
 		SrcPodNamespace: "prod", SrcPodName: "web-1",
 		DstPodNamespace: "prod", DstPodName: "db-1",
+		DstIP:   "10.0.0.3",
 		DstPort: 5432, Protocol: ProtocolTCP,
 	}
 
@@ -592,6 +606,7 @@ func TestMatch_NamedPortEgress(t *testing.T) {
 				}},
 			},
 		},
+		Status: corev1.PodStatus{PodIP: "10.0.0.3", PodIPs: []corev1.PodIP{{IP: "10.0.0.3"}}},
 	}
 	lookup.pods["prod/db-1"] = db
 
@@ -615,6 +630,7 @@ func TestMatch_NamedPortEgress(t *testing.T) {
 	flow := Flow{
 		SrcPodNamespace: "prod", SrcPodName: "web-1",
 		DstPodNamespace: "prod", DstPodName: "db-1",
+		DstIP:   "10.0.0.3",
 		DstPort: 5432, Protocol: ProtocolTCP,
 	}
 	got := Match(flow, p, lookup)
@@ -671,7 +687,7 @@ func TestMatchCluster_IngressRuleAllow(t *testing.T) {
 	// pods carrying app=client. Flow from such a client pod → Allow.
 	lookup := newLookup()
 	lookup.addPod("prod", "web-1", map[string]string{"app": "web"})
-	lookup.addPod("prod", "client-1", map[string]string{"app": "client"})
+	lookup.addPodAt("prod", "client-1", "10.0.0.2", map[string]string{"app": "client"})
 
 	tcp := corev1.ProtocolTCP
 	port := intstr.FromInt(8080)
@@ -692,6 +708,7 @@ func TestMatchCluster_IngressRuleAllow(t *testing.T) {
 	flow := Flow{
 		SrcPodNamespace: "prod", SrcPodName: "client-1",
 		DstPodNamespace: "prod", DstPodName: "web-1",
+		SrcIP:   "10.0.0.2",
 		DstPort: 8080, Protocol: ProtocolTCP,
 	}
 	got := MatchCluster(flow, cp, lookup)
@@ -749,7 +766,7 @@ func TestMatchCluster_EgressRuleAllow(t *testing.T) {
 	// destination. Allow when destination labels match.
 	lookup := newLookup()
 	lookup.addPod("prod", "web-1", map[string]string{"app": "web"})
-	lookup.addPod("prod", "db-1", map[string]string{"app": "db"})
+	lookup.addPodAt("prod", "db-1", "10.0.0.3", map[string]string{"app": "db"})
 
 	tcp := corev1.ProtocolTCP
 	port := intstr.FromInt(5432)
@@ -770,6 +787,7 @@ func TestMatchCluster_EgressRuleAllow(t *testing.T) {
 	flow := Flow{
 		SrcPodNamespace: "prod", SrcPodName: "web-1",
 		DstPodNamespace: "prod", DstPodName: "db-1",
+		DstIP:   "10.0.0.3",
 		DstPort: 5432, Protocol: ProtocolTCP,
 	}
 	got := MatchCluster(flow, cp, lookup)
@@ -1090,8 +1108,8 @@ func TestMatch_DenyWhenPeerPodUnknown(t *testing.T) {
 	//
 	// This pins the documented limitation called out in
 	// docs/concepts/audit-network-policy.mdx's "Limits + caveats":
-	// "Unknown peer pods (deleted between flow capture and
-	//  evaluation) are not matched against any selector".
+	// a selector rule matches only a peer the Evaluator can confirm,
+	// and a named pod that is gone is not one.
 	lookup := newLookup()
 	lookup.addPod("prod", "web-1", map[string]string{"app": "web"})
 	// Deliberately do NOT add the peer pod — simulates the
@@ -1440,5 +1458,599 @@ func TestMatch_IPv6FlowEvaluatesBothDirectionsInOneCall(t *testing.T) {
 	// block — and the port doesn't match either.
 	if got := resultFor(t, results, DirectionEgress).Verdict; got != VerdictWouldDeny {
 		t.Errorf("egress: verdict = %s, want %s", got, VerdictWouldDeny)
+	}
+}
+
+// brokerFlow decodes a Flow from the JSON body the broker posts to
+// /evaluate (broker/src/audit.rs, struct Flow), so the tests below read
+// the peer identity through the field names the wire carries.
+func brokerFlow(t *testing.T, body string) Flow {
+	t.Helper()
+	var flow Flow
+	if err := json.Unmarshal([]byte(body), &flow); err != nil {
+		t.Fatalf("decode broker flow %s: %v", body, err)
+	}
+	return flow
+}
+
+// Addresses of the pods the tests below share.
+const (
+	webIP    = "10.0.0.1"
+	clientIP = "10.0.0.2"
+	cartIP   = "10.1.0.3"
+)
+
+// peerLookup holds web-1 and client-1 in prod and cart-1 in shop, each at
+// its own address.
+func peerLookup() *fakeLookup {
+	lookup := newLookup()
+	lookup.addNamespace("prod", map[string]string{"env": "prod"})
+	lookup.addNamespace("shop", map[string]string{"team": "shop"})
+	lookup.addPodAt("prod", "web-1", webIP, map[string]string{"app": "web"})
+	lookup.addPodAt("prod", "client-1", clientIP, map[string]string{"app": "client"})
+	lookup.addPodAt("shop", "cart-1", cartIP, map[string]string{"app": "cart"})
+	return lookup
+}
+
+// ingressAtWeb is an INGRESS row captured at web-1 as a broker that names
+// no peer sends it: the row's own pod and the two addresses.
+func ingressAtWeb(srcIP string) string {
+	return `"dstPodNamespace":"prod","dstPodName":"web-1","srcIP":"` + srcIP +
+		`","dstIP":"` + webIP + `","dstPort":8080,"protocol":"TCP","timestamp":"2026-11-07T10:00:00+00:00"`
+}
+
+// egressAtClient is the EGRESS counterpart, captured at client-1.
+func egressAtClient(dstIP string) string {
+	return `"srcPodNamespace":"prod","srcPodName":"client-1","srcIP":"` + clientIP +
+		`","dstIP":"` + dstIP + `","dstPort":8080,"protocol":"TCP","timestamp":"2026-11-07T10:00:00+00:00"`
+}
+
+// webAllowsClients selects web and admits app=client pods of its own
+// namespace on 8080.
+func webAllowsClients() *v1alpha1.AuditNetworkPolicy {
+	return policy("prod", "web-allow-clients", networkingv1.NetworkPolicySpec{
+		PodSelector: selectMatchLabels(map[string]string{"app": "web"}),
+		PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress},
+		Ingress: []networkingv1.NetworkPolicyIngressRule{{
+			From: []networkingv1.NetworkPolicyPeer{
+				{PodSelector: ptrSelector(selectMatchLabels(map[string]string{"app": "client"}))},
+			},
+			Ports: []networkingv1.NetworkPolicyPort{tcpPort(8080)},
+		}},
+	})
+}
+
+// clientReachesWeb selects client and lets it out to app=web pods on 8080.
+func clientReachesWeb() *v1alpha1.AuditNetworkPolicy {
+	return policy("prod", "client-egress", networkingv1.NetworkPolicySpec{
+		PodSelector: selectMatchLabels(map[string]string{"app": "client"}),
+		PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeEgress},
+		Egress: []networkingv1.NetworkPolicyEgressRule{{
+			To: []networkingv1.NetworkPolicyPeer{
+				{PodSelector: ptrSelector(selectMatchLabels(map[string]string{"app": "web"}))},
+			},
+			Ports: []networkingv1.NetworkPolicyPort{tcpPort(8080)},
+		}},
+	})
+}
+
+// The matcher learns which pod the peer is from the namespace and name on
+// the Flow: it does no lookup by IP. A selector rule therefore matches
+// pod-to-pod traffic only when the broker names the peer.
+// kguardian-dev/kguardian#2072 is a broker sending the subject pod and
+// both addresses but never the peer, which makes every podSelector and
+// namespaceSelector rule a WouldDeny.
+func TestMatch_SelectorPeerMatchesOnlyWithThePeerIdentity(t *testing.T) {
+	lookup := peerLookup()
+
+	cases := []struct {
+		name string
+		spec networkingv1.NetworkPolicySpec
+		dir  Direction
+		// row is the flow without the peer's identity, peer the fields
+		// that name it.
+		row    string
+		peer   string
+		reason string
+	}{
+		{
+			name:   "ingress podSelector",
+			spec:   webAllowsClients().Spec,
+			dir:    DirectionIngress,
+			row:    ingressAtWeb(clientIP),
+			peer:   `"srcPodNamespace":"prod","srcPodName":"client-1"`,
+			reason: "no ingress rule matched both peer and port",
+		},
+		{
+			name: "ingress namespaceSelector and podSelector",
+			spec: networkingv1.NetworkPolicySpec{
+				PodSelector: selectMatchLabels(map[string]string{"app": "web"}),
+				PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress},
+				Ingress: []networkingv1.NetworkPolicyIngressRule{{
+					From: []networkingv1.NetworkPolicyPeer{{
+						NamespaceSelector: ptrSelector(selectMatchLabels(map[string]string{"team": "shop"})),
+						PodSelector:       ptrSelector(selectMatchLabels(map[string]string{"app": "cart"})),
+					}},
+					Ports: []networkingv1.NetworkPolicyPort{tcpPort(8080)},
+				}},
+			},
+			dir:    DirectionIngress,
+			row:    ingressAtWeb(cartIP),
+			peer:   `"srcPodNamespace":"shop","srcPodName":"cart-1"`,
+			reason: "no ingress rule matched both peer and port",
+		},
+		{
+			name:   "egress podSelector",
+			spec:   clientReachesWeb().Spec,
+			dir:    DirectionEgress,
+			row:    egressAtClient(webIP),
+			peer:   `"dstPodNamespace":"prod","dstPodName":"web-1"`,
+			reason: "no egress rule matched both peer and port",
+		},
+		{
+			name: "egress namespaceSelector",
+			spec: networkingv1.NetworkPolicySpec{
+				PodSelector: selectMatchLabels(map[string]string{"app": "client"}),
+				PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeEgress},
+				Egress: []networkingv1.NetworkPolicyEgressRule{{
+					To: []networkingv1.NetworkPolicyPeer{
+						{NamespaceSelector: ptrSelector(selectMatchLabels(map[string]string{"team": "shop"}))},
+					},
+					Ports: []networkingv1.NetworkPolicyPort{tcpPort(8080)},
+				}},
+			},
+			dir:    DirectionEgress,
+			row:    egressAtClient(cartIP),
+			peer:   `"dstPodNamespace":"shop","dstPodName":"cart-1"`,
+			reason: "no egress rule matched both peer and port",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := policy("prod", "selector-rule", tc.spec)
+
+			anonymous := resultFor(t, Match(brokerFlow(t, "{"+tc.row+"}"), p, lookup), tc.dir)
+			if anonymous.Verdict != VerdictWouldDeny || anonymous.Reason != tc.reason {
+				t.Errorf("without the peer identity: got %s (%q), want %s (%q)",
+					anonymous.Verdict, anonymous.Reason, VerdictWouldDeny, tc.reason)
+			}
+
+			named := resultFor(t, Match(brokerFlow(t, "{"+tc.row+","+tc.peer+"}"), p, lookup), tc.dir)
+			if named.Verdict != VerdictAllow {
+				t.Errorf("with the peer identity: got %s (%q), want %s",
+					named.Verdict, named.Reason, VerdictAllow)
+			}
+		})
+	}
+}
+
+// Cluster-scoped policies go through the same peer matching, so they need
+// the peer identity for the same reason.
+func TestMatchCluster_SelectorPeerMatchesOnlyWithThePeerIdentity(t *testing.T) {
+	lookup := peerLookup()
+
+	cp := &v1alpha1.AuditClusterNetworkPolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: "web-allow-clients"},
+		Spec: v1alpha1.ClusterNetworkPolicySpec{
+			NamespaceSelector: ptrSelector(selectMatchLabels(map[string]string{"env": "prod"})),
+			PodSelector:       selectMatchLabels(map[string]string{"app": "web"}),
+			PolicyTypes:       []networkingv1.PolicyType{networkingv1.PolicyTypeIngress},
+			Ingress:           webAllowsClients().Spec.Ingress,
+		},
+	}
+
+	row := ingressAtWeb(clientIP)
+	anonymous := MatchCluster(brokerFlow(t, "{"+row+"}"), cp, lookup)
+	if len(anonymous) != 1 || anonymous[0].Verdict != VerdictWouldDeny {
+		t.Errorf("without the peer identity: want one WouldDeny, got %#v", anonymous)
+	}
+	named := MatchCluster(brokerFlow(t, "{"+row+`,"srcPodNamespace":"prod","srcPodName":"client-1"}`), cp, lookup)
+	if len(named) != 1 || named[0].Verdict != VerdictAllow {
+		t.Errorf("with the peer identity: want one Allow, got %#v", named)
+	}
+}
+
+// An ipBlock rule matches on the peer address alone. That is how a peer
+// the broker cannot name as a pod is still matched: a Service ClusterIP, a
+// host-network pod (its address is the node's) or an external address.
+func TestMatch_IPBlockPeerMatchesWithOrWithoutThePeerIdentity(t *testing.T) {
+	lookup := peerLookup()
+
+	p := policy("prod", "web-allow-pod-cidr", networkingv1.NetworkPolicySpec{
+		PodSelector: selectMatchLabels(map[string]string{"app": "web"}),
+		PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress},
+		Ingress: []networkingv1.NetworkPolicyIngressRule{{
+			From:  []networkingv1.NetworkPolicyPeer{{IPBlock: &networkingv1.IPBlock{CIDR: "10.0.0.0/24"}}},
+			Ports: []networkingv1.NetworkPolicyPort{tcpPort(8080)},
+		}},
+	})
+
+	row := ingressAtWeb(clientIP)
+	for name, body := range map[string]string{
+		"without the peer identity": "{" + row + "}",
+		"with the peer identity":    "{" + row + `,"srcPodNamespace":"prod","srcPodName":"client-1"}`,
+	} {
+		got := Match(brokerFlow(t, body), p, lookup)
+		if len(got) != 1 || got[0].Verdict != VerdictAllow {
+			t.Errorf("%s: want one Allow via ipBlock, got %#v", name, got)
+		}
+	}
+}
+
+// A name is the broker's attribution of an address, made at ingest; the
+// labels a selector is matched on are the ones the pod with that name has
+// now. They describe the same peer only if that pod holds the address the
+// flow carries, so a named peer that does not is unknown, and the rule
+// does not match. Trusting the name alone fails as an Allow, which is the
+// wrong direction for a tool that is consulted before enforcing.
+func TestMatch_NamedPeerMustHoldTheFlowAddress(t *testing.T) {
+	lookup := peerLookup()
+	// Dual-stack, the IPv6 address only in podIPs.
+	lookup.pods["prod/client-6"] = &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: "prod", Name: "client-6",
+			Labels: map[string]string{"app": "client"},
+		},
+		Status: corev1.PodStatus{
+			PodIP:  "10.0.0.6",
+			PodIPs: []corev1.PodIP{{IP: "10.0.0.6"}, {IP: "fd00::6"}},
+		},
+	}
+	// A host-network pod carrying the label the rule admits. Its address
+	// is its node's.
+	lookup.pods["prod/client-host"] = &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: "prod", Name: "client-host",
+			Labels: map[string]string{"app": "client"},
+		},
+		Spec:   corev1.PodSpec{HostNetwork: true},
+		Status: corev1.PodStatus{PodIP: "192.168.1.10", PodIPs: []corev1.PodIP{{IP: "192.168.1.10"}}},
+	}
+
+	const wouldDeny, allow = VerdictWouldDeny, VerdictAllow
+	cases := []struct {
+		name string
+		p    *v1alpha1.AuditNetworkPolicy
+		dir  Direction
+		flow Flow
+		want Verdict
+	}{
+		{
+			name: "ingress: the named pod holds the source address",
+			p:    webAllowsClients(), dir: DirectionIngress,
+			flow: brokerFlow(t, "{"+ingressAtWeb(clientIP)+`,"srcPodNamespace":"prod","srcPodName":"client-1"}`),
+			want: allow,
+		},
+		{
+			// The address moved to another pod while the previous
+			// holder's name still resolves, or the row is simply wrong.
+			name: "ingress: the source address is not the named pod's",
+			p:    webAllowsClients(), dir: DirectionIngress,
+			flow: brokerFlow(t, "{"+ingressAtWeb(cartIP)+`,"srcPodNamespace":"prod","srcPodName":"client-1"}`),
+			want: wouldDeny,
+		},
+		{
+			name: "ingress: no source address to check the name against",
+			p:    webAllowsClients(), dir: DirectionIngress,
+			flow: Flow{
+				SrcPodNamespace: "prod", SrcPodName: "client-1",
+				DstPodNamespace: "prod", DstPodName: "web-1",
+				DstPort: 8080, Protocol: ProtocolTCP,
+			},
+			want: wouldDeny,
+		},
+		{
+			name: "ingress: the address is one of the pod's, in the other family",
+			p:    webAllowsClients(), dir: DirectionIngress,
+			flow: brokerFlow(t, "{"+ingressAtWeb("fd00::6")+`,"srcPodNamespace":"prod","srcPodName":"client-6"}`),
+			want: allow,
+		},
+		{
+			name: "ingress: an IPv6 address is compared as an address, not as text",
+			p:    webAllowsClients(), dir: DirectionIngress,
+			flow: brokerFlow(t, "{"+ingressAtWeb("FD00:0:0:0:0:0:0:6")+`,"srcPodNamespace":"prod","srcPodName":"client-6"}`),
+			want: allow,
+		},
+		{
+			// The broker does not name a host-network pod it knows to be
+			// one, but it learns that from the pod's manifest and a
+			// controller may post none.
+			name: "ingress: a named host-network pod is not a selector peer",
+			p:    webAllowsClients(), dir: DirectionIngress,
+			flow: brokerFlow(t, "{"+ingressAtWeb("192.168.1.10")+`,"srcPodNamespace":"prod","srcPodName":"client-host"}`),
+			want: wouldDeny,
+		},
+		{
+			name: "egress: the named pod holds the destination address",
+			p:    clientReachesWeb(), dir: DirectionEgress,
+			flow: brokerFlow(t, "{"+egressAtClient(webIP)+`,"dstPodNamespace":"prod","dstPodName":"web-1"}`),
+			want: allow,
+		},
+		{
+			name: "egress: the destination address is not the named pod's",
+			p:    clientReachesWeb(), dir: DirectionEgress,
+			flow: brokerFlow(t, "{"+egressAtClient(cartIP)+`,"dstPodNamespace":"prod","dstPodName":"web-1"}`),
+			want: wouldDeny,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := resultFor(t, Match(tc.flow, tc.p, lookup), tc.dir)
+			if got.Verdict != tc.want {
+				t.Errorf("got %s (%q), want %s", got.Verdict, got.Reason, tc.want)
+			}
+		})
+	}
+}
+
+// A pod that has run to completion still lists its address in status,
+// for as long as the pod object exists, after the CNI has given that
+// address to another pod. Named as the peer it would pass the address
+// check, and its labels would decide the verdict for whoever holds the
+// address now. A terminating pod is different: it is still running and
+// the address is still its own.
+func TestMatch_NamedPeerThatHasFinishedIsUnknown(t *testing.T) {
+	deleted := metav1.Now()
+	cases := []struct {
+		name        string
+		phase       corev1.PodPhase
+		terminating bool
+		want        Verdict
+	}{
+		{name: "running", phase: corev1.PodRunning, want: VerdictAllow},
+		{name: "succeeded", phase: corev1.PodSucceeded, want: VerdictWouldDeny},
+		{name: "failed", phase: corev1.PodFailed, want: VerdictWouldDeny},
+		{name: "terminating", phase: corev1.PodRunning, terminating: true, want: VerdictAllow},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			// The peer on each side in turn: client-1 as the source of
+			// web's ingress rule, web-1 as the destination of the
+			// client's egress rule.
+			for _, side := range []struct {
+				peer string
+				p    *v1alpha1.AuditNetworkPolicy
+				dir  Direction
+				body string
+			}{
+				{
+					peer: "prod/client-1", p: webAllowsClients(), dir: DirectionIngress,
+					body: "{" + ingressAtWeb(clientIP) + `,"srcPodNamespace":"prod","srcPodName":"client-1"}`,
+				},
+				{
+					peer: "prod/web-1", p: clientReachesWeb(), dir: DirectionEgress,
+					body: "{" + egressAtClient(webIP) + `,"dstPodNamespace":"prod","dstPodName":"web-1"}`,
+				},
+			} {
+				lookup := peerLookup()
+				pod := lookup.pods[side.peer]
+				pod.Status.Phase = tc.phase
+				if tc.terminating {
+					pod.DeletionTimestamp = &deleted
+				}
+				got := resultFor(t, Match(brokerFlow(t, side.body), side.p, lookup), side.dir)
+				if got.Verdict != tc.want {
+					t.Errorf("%s peer %s: got %s (%q), want %s",
+						side.dir, side.peer, got.Verdict, got.Reason, tc.want)
+				}
+			}
+		})
+	}
+}
+
+// A named port is resolved on the destination pod. On egress that pod is
+// the peer, so it has to be the pod the flow really went to: a name whose
+// pod does not hold the destination address resolves nothing, even under
+// a rule that admits every peer.
+func TestMatch_EgressNamedPortNeedsAVerifiedDestination(t *testing.T) {
+	lookup := peerLookup()
+	lookup.pods["prod/web-1"].Spec.Containers = []corev1.Container{{
+		Name:  "web",
+		Ports: []corev1.ContainerPort{{Name: "http", ContainerPort: 8080, Protocol: corev1.ProtocolTCP}},
+	}}
+
+	tcp := corev1.ProtocolTCP
+	named := intstr.FromString("http")
+	p := policy("prod", "client-egress-http", networkingv1.NetworkPolicySpec{
+		PodSelector: selectMatchLabels(map[string]string{"app": "client"}),
+		PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeEgress},
+		Egress: []networkingv1.NetworkPolicyEgressRule{{
+			// No `to:`: any peer, but only on the port named http.
+			Ports: []networkingv1.NetworkPolicyPort{{Protocol: &tcp, Port: &named}},
+		}},
+	})
+
+	const dst = `,"dstPodNamespace":"prod","dstPodName":"web-1"}`
+	held := Match(brokerFlow(t, "{"+egressAtClient(webIP)+dst), p, lookup)
+	if got := resultFor(t, held, DirectionEgress).Verdict; got != VerdictAllow {
+		t.Errorf("destination holds the address: got %s, want %s", got, VerdictAllow)
+	}
+	elsewhere := Match(brokerFlow(t, "{"+egressAtClient(cartIP)+dst), p, lookup)
+	if got := resultFor(t, elsewhere, DirectionEgress).Verdict; got != VerdictWouldDeny {
+		t.Errorf("destination address is another pod's: got %s, want %s", got, VerdictWouldDeny)
+	}
+}
+
+// Until a broker that names peers is deployed, every body carries the
+// row's own pod and the two addresses and nothing else. None of the peer
+// checks, and no observedDirection, can change what such a body gets:
+// each expectation here is also what the matcher answered before them.
+func TestMatch_BodiesFromABrokerThatNamesNoPeerAreEvaluatedAsBefore(t *testing.T) {
+	lookup := peerLookup()
+	lookup.pods["prod/web-1"].Spec.Containers = []corev1.Container{{
+		Name:  "web",
+		Ports: []corev1.ContainerPort{{Name: "http", ContainerPort: 8080, Protocol: corev1.ProtocolTCP}},
+	}}
+	tcp := corev1.ProtocolTCP
+	http := intstr.FromString("http")
+	namedHTTP := []networkingv1.NetworkPolicyPort{{Protocol: &tcp, Port: &http}}
+	podCIDR := []networkingv1.NetworkPolicyPeer{{IPBlock: &networkingv1.IPBlock{CIDR: "10.0.0.0/24"}}}
+	web := selectMatchLabels(map[string]string{"app": "web"})
+	client := selectMatchLabels(map[string]string{"app": "client"})
+	ingress := []networkingv1.PolicyType{networkingv1.PolicyTypeIngress}
+	egress := []networkingv1.PolicyType{networkingv1.PolicyTypeEgress}
+
+	cases := []struct {
+		name string
+		spec networkingv1.NetworkPolicySpec
+		body string
+		dir  Direction
+		want Verdict
+	}{
+		{
+			name: "ingress selector rule",
+			spec: webAllowsClients().Spec,
+			body: ingressAtWeb(clientIP), dir: DirectionIngress, want: VerdictWouldDeny,
+		},
+		{
+			name: "ingress ipBlock rule",
+			spec: networkingv1.NetworkPolicySpec{
+				PodSelector: web, PolicyTypes: ingress,
+				Ingress: []networkingv1.NetworkPolicyIngressRule{{From: podCIDR}},
+			},
+			body: ingressAtWeb(clientIP), dir: DirectionIngress, want: VerdictAllow,
+		},
+		{
+			name: "ingress rule open to any peer, on the subject's named port",
+			spec: networkingv1.NetworkPolicySpec{
+				PodSelector: web, PolicyTypes: ingress,
+				Ingress: []networkingv1.NetworkPolicyIngressRule{{Ports: namedHTTP}},
+			},
+			body: ingressAtWeb(clientIP), dir: DirectionIngress, want: VerdictAllow,
+		},
+		{
+			name: "ingress with no rules",
+			spec: networkingv1.NetworkPolicySpec{PodSelector: web, PolicyTypes: ingress},
+			body: ingressAtWeb(clientIP), dir: DirectionIngress, want: VerdictWouldDeny,
+		},
+		{
+			name: "egress selector rule",
+			spec: clientReachesWeb().Spec,
+			body: egressAtClient(webIP), dir: DirectionEgress, want: VerdictWouldDeny,
+		},
+		{
+			name: "egress ipBlock rule",
+			spec: networkingv1.NetworkPolicySpec{
+				PodSelector: client, PolicyTypes: egress,
+				Egress: []networkingv1.NetworkPolicyEgressRule{{To: podCIDR}},
+			},
+			body: egressAtClient(webIP), dir: DirectionEgress, want: VerdictAllow,
+		},
+		{
+			// The destination was never named, so its ports were never
+			// known.
+			name: "egress rule open to any peer, on a named port",
+			spec: networkingv1.NetworkPolicySpec{
+				PodSelector: client, PolicyTypes: egress,
+				Egress: []networkingv1.NetworkPolicyEgressRule{{Ports: namedHTTP}},
+			},
+			body: egressAtClient(webIP), dir: DirectionEgress, want: VerdictWouldDeny,
+		},
+		{
+			// An INGRESS row has no source pod, so it has no egress
+			// subject, and the reverse.
+			name: "ingress row against an egress policy",
+			spec: clientReachesWeb().Spec,
+			body: ingressAtWeb(clientIP), dir: DirectionEgress, want: VerdictNotApplicable,
+		},
+		{
+			name: "egress row against an ingress policy",
+			spec: webAllowsClients().Spec,
+			body: egressAtClient(webIP), dir: DirectionIngress, want: VerdictNotApplicable,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			flow := brokerFlow(t, "{"+tc.body+"}")
+			namespaced := resultFor(t, Match(flow, policy("prod", "p", tc.spec), lookup), tc.dir)
+			if namespaced.Verdict != tc.want {
+				t.Errorf("namespaced: got %s (%q), want %s", namespaced.Verdict, namespaced.Reason, tc.want)
+			}
+			cp := &v1alpha1.AuditClusterNetworkPolicy{
+				ObjectMeta: metav1.ObjectMeta{Name: "p"},
+				Spec: v1alpha1.ClusterNetworkPolicySpec{
+					PodSelector: tc.spec.PodSelector,
+					PolicyTypes: tc.spec.PolicyTypes,
+					Ingress:     tc.spec.Ingress,
+					Egress:      tc.spec.Egress,
+				},
+			}
+			cluster := resultFor(t, MatchCluster(flow, cp, lookup), tc.dir)
+			if cluster.Verdict != tc.want {
+				t.Errorf("cluster: got %s (%q), want %s", cluster.Verdict, cluster.Reason, tc.want)
+			}
+		})
+	}
+}
+
+// The broker stores one row per capture point, so a pod-to-pod connection
+// is evaluated twice, once from each end. With both pods named, either
+// row makes both pods subjects. observedDirection says which end the row
+// was captured at, and only that direction is evaluated.
+func TestMatch_ObservedDirectionLimitsEvaluationToTheCapturedSide(t *testing.T) {
+	lookup := peerLookup()
+	// One policy, both directions, selecting both pods: web-1 is its
+	// ingress subject and client-1 its egress subject for the same flow.
+	// Ingress admits clients; egress admits nothing.
+	p := policy("prod", "both-directions", networkingv1.NetworkPolicySpec{
+		PodSelector: metav1.LabelSelector{},
+		PolicyTypes: []networkingv1.PolicyType{
+			networkingv1.PolicyTypeIngress,
+			networkingv1.PolicyTypeEgress,
+		},
+		Ingress: webAllowsClients().Spec.Ingress,
+	})
+	cp := &v1alpha1.AuditClusterNetworkPolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: "both-directions"},
+		Spec: v1alpha1.ClusterNetworkPolicySpec{
+			PodSelector: metav1.LabelSelector{},
+			PolicyTypes: p.Spec.PolicyTypes,
+			Ingress:     p.Spec.Ingress,
+		},
+	}
+	both := ingressAtWeb(clientIP) + `,"srcPodNamespace":"prod","srcPodName":"client-1"`
+
+	cases := []struct {
+		name            string
+		body            string
+		ingress, egress Verdict
+	}{
+		{
+			// A broker that predates the field: both pods are subjects,
+			// exactly as before it existed.
+			name:    "absent",
+			body:    "{" + both + "}",
+			ingress: VerdictAllow, egress: VerdictWouldDeny,
+		},
+		{
+			name:    "Ingress",
+			body:    "{" + both + `,"observedDirection":"Ingress"}`,
+			ingress: VerdictAllow, egress: VerdictNotApplicable,
+		},
+		{
+			name:    "Egress",
+			body:    "{" + both + `,"observedDirection":"Egress"}`,
+			ingress: VerdictNotApplicable, egress: VerdictWouldDeny,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			flow := brokerFlow(t, tc.body)
+			for kind, results := range map[string][]Result{
+				"namespaced": Match(flow, p, lookup),
+				"cluster":    MatchCluster(flow, cp, lookup),
+			} {
+				if len(results) != 2 {
+					t.Fatalf("%s: want one result per direction, got %#v", kind, results)
+				}
+				if got := resultFor(t, results, DirectionIngress).Verdict; got != tc.ingress {
+					t.Errorf("%s ingress: got %s, want %s", kind, got, tc.ingress)
+				}
+				if got := resultFor(t, results, DirectionEgress).Verdict; got != tc.egress {
+					t.Errorf("%s egress: got %s, want %s", kind, got, tc.egress)
+				}
+			}
+		})
 	}
 }

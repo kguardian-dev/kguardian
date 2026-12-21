@@ -161,9 +161,16 @@ async function prepareTurn(
   const context = McpClient.parseContext(request.context);
   const systemPrompt = McpClient.getSystemPrompt(context);
 
+  // History is the caller's. Its system turns are dropped, as on the other
+  // two provider paths, so the only system message the model sees is the one
+  // above: forwarded, they sat right after it with the same authority.
   const messages: OpenAIMessage[] = [{ role: "system", content: systemPrompt }];
   if (request.history && request.history.length > 0) {
-    messages.push(...request.history.map((msg) => ({ role: msg.role, content: msg.content })));
+    messages.push(
+      ...request.history
+        .filter((msg) => msg.role !== "system")
+        .map((msg) => ({ role: msg.role, content: msg.content })),
+    );
   }
   messages.push({ role: "user", content: request.message });
 

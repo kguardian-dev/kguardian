@@ -66,6 +66,11 @@ spec:
             {{- if include "kguardian.llmBridgeEnabled" . }}
             - name: VITE_LLM_BRIDGE_URL
               value: "http://{{ .Values.llmBridge.service.name }}.{{ include "kguardian.namespace" . }}.svc.cluster.local:{{ .Values.llmBridge.service.port }}"
+            {{- /* Chat route token for the /llm-api proxy (ai.chat.auth). The
+                   frontend server adds the header; the browser never sees it. */}}
+            {{- with include "kguardian.chatAuthEnv" (dict "root" $ "required" false) }}
+            {{- . | nindent 12 }}
+            {{- end }}
             {{- end }}
           {{- with .Values.frontend.startupProbe }}
           startupProbe:

@@ -146,6 +146,15 @@ func (s *Server) handleEvaluate(w http.ResponseWriter, r *http.Request) {
 	if flow.Timestamp.IsZero() {
 		flow.Timestamp = time.Now().UTC()
 	}
+	// Exactly "Ingress" or "Egress"; absent, empty and null all decode
+	// to "" and mean the caller did not say. Anything else is refused
+	// rather than ignored: a direction the matcher does not know matches
+	// neither side, so every policy would come back NotApplicable and
+	// the flow would silently produce no verdict.
+	if d := flow.ObservedDirection; d != "" && d != matcher.DirectionIngress && d != matcher.DirectionEgress {
+		http.Error(w, `invalid observedDirection: want "Ingress" or "Egress"`, http.StatusBadRequest)
+		return
+	}
 
 	policies := s.store.PoliciesInNamespace(flow.DstPodNamespace)
 	// Egress flows target the *source* pod's namespace policies.
@@ -173,7 +182,10 @@ func (s *Server) handleEvaluate(w http.ResponseWriter, r *http.Request) {
 	for _, r := range results {
 		// Drop NotApplicable from aggregation — those are policies
 		// the flow doesn't even target, and inflating "flowsEvaluated"
-		// with them makes the % deny rate misleading.
+		// with them makes the % deny rate misleading. That includes
+		// the direction a flow was not observed in, when the caller
+		// said which one it was (matcher.Flow.ObservedDirection): the
+		// other end's own row is the one counted for it.
 		if r.Verdict == matcher.VerdictNotApplicable {
 			continue
 		}

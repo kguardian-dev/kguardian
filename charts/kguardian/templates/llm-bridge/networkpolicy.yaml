@@ -1,0 +1,70 @@
+{{- /*
+  The block is read through a variable on purpose. After `helm upgrade
+  --reuse-values` from a release that predates llmBridge.networkPolicy the
+  block is absent. `.Values.llmBridge.networkPolicy.enabled` written out in
+  full then fails the render (nil pointer), while a field of an unset
+  variable reads as empty, which is off. test/helm-values-compat.sh 18d
+  holds this.
+*/ -}}
+{{- $np := .Values.llmBridge.networkPolicy -}}
+{{- if and (include "kguardian.llmBridgeEnabled" .) $np.enabled }}
+---
+# Ingress NetworkPolicy for the llm-bridge.
+#
+# Anything that can route to the llm-bridge Service can reach its chat
+# route, which spends your LLM provider key and answers from the broker's
+# telemetry. The only in-cluster caller is the frontend, whose server
+# proxies the UI's chat requests, so the frontend pods are the only pod
+# peers this policy admits. Whatever else must reach llm-bridge (an ingress
+# controller or gateway in front of /mcp, a metrics scraper) has to be
+# listed in llmBridge.networkPolicy.allowFrom.
+#
+# Not airtight. Kubernetes always admits traffic from the pod's own node,
+# whatever a NetworkPolicy says, and Cilium and Calico admit host traffic by
+# default. That is how the kubelet's probes get in, and it also means a
+# hostNetwork pod on that node, kguardian's own controller included, still
+# reaches llm-bridge. This is defence-in-depth that closes the pod network,
+# not isolation.
+#
+# Ingress-only, like the broker's policy: egress (the broker, DNS, the LLM
+# provider or gateway) is left unrestricted so the policy can never break
+# the assistant's own outbound traffic. Requires a NetworkPolicy-enforcing
+# CNI (Cilium, Calico, ...).
+#
+# No namespace on purpose: the llm-bridge Deployment carries none, so both
+# land in the release namespace, and a NetworkPolicy only selects pods in
+# its own namespace. The frontend selector matches pods in that namespace
+# too.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Values.llmBridge.service.name }}
+  labels:
+    {{- include "kguardian.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: {{ .Values.llmBridge.service.name }}
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        # frontend — its server proxies the UI's /llm-api requests (the
+        # chat stream and the health check) to llm-bridge.
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: {{ .Values.frontend.service.name }}
+      ports:
+        - port: http
+          protocol: TCP
+    {{- with $np.allowFrom }}
+    # Extra peers from llmBridge.networkPolicy.allowFrom. /mcp, /health and
+    # the chat route share the one HTTP port, so a peer listed here can
+    # reach all of them.
+    - from:
+        {{- toYaml . | nindent 8 }}
+      ports:
+        - port: http
+          protocol: TCP
+    {{- end }}
+{{- end }}

@@ -54,12 +54,13 @@ kguardian is continuously evolving to support more Kubernetes security resources
     - Process domain transitions
   </Card>
 
-  <Card title="📋 Pod Security Standards" icon="clipboard-list" color="#3B82F6">
-    **Status:** Planned
+  <Card title="💡 Pod Security Standards" icon="lightbulb" color="#8B5CF6">
+    **Status:** Partially delivered
 
-    - Auto-generate PSS labels
-    - Compliance validation
-    - Migration recommendations
+    - ✅ PSS level per workload with the failing checks, and a
+      recommended `securityContext` patch ([profile](/cli/profile))
+    - Namespace PSS labels — planned
+    - Migration recommendations — planned
   </Card>
 
   <Card title="💡 Resource Quotas & Limits" icon="lightbulb" color="#8B5CF6">
@@ -216,37 +217,38 @@ SELinux provides fine-grained access control using security contexts and policie
 ## Pod Security Standards
 
 <Info>
-**Status:** Research phase. No fixed release date.
+**Status:** Partially delivered. Level detection and a `securityContext`
+recommendation ship today. Namespace labelling and migration help are
+planned, with no fixed release date.
 </Info>
 
 [Pod Security Standards](https://kubernetes.io/docs/concepts/security/pod-security-standards/) define three security profiles: Privileged, Baseline, and Restricted.
 
-### Capabilities
+### What ships today
+
+The Broker checks the `securityContext` the Controller reports for each
+workload against the upstream controls and returns the level with the failing
+checks. It can evaluate 9 of the 18 controls. The other 9 (`hostProcess`,
+hostPath volumes, host ports, host probes, AppArmor, SELinux, `procMount`,
+sysctls, volume types) are not ingested and are reported as unevaluated,
+never as passing, so a level is an upper bound unless a baseline check fails.
+
+```bash
+# Level, failing checks and the rest of the workload's posture
+kubectl kguardian profile get production/Deployment/nginx
+
+# The securityContext changes that would clear the failing checks,
+# as a strategic-merge patch. kguardian never applies it.
+kubectl kguardian profile export production/Deployment/nginx --format pss
+```
+
+The UI's workload view and the assistant's `get_workload_security_profile`
+tool show the same analysis. See [profile](/cli/profile) for the output and
+its caveats.
+
+### Still planned
 
 <AccordionGroup>
-  <Accordion title="Compliance Detection" icon="magnifying-glass">
-    Analyze observed pod behavior and suggest appropriate PSS level:
-    - **Privileged**: Uses host namespaces, runs as root, etc.
-    - **Baseline**: Minimal restrictions, prevents known privilege escalations
-    - **Restricted**: Hardened, follows current security best practices
-
-    Example:
-    ```bash
-    kubectl kguardian audit pss nginx -n production
-
-    # Output:
-    # Pod: nginx
-    # Current PSS Level: Privileged
-    # Recommended: Baseline
-    # Violations:
-    #   - Running as root (UID 0)
-    #   - hostNetwork: true
-    # Suggested fixes:
-    #   - Set runAsNonRoot: true
-    #   - Remove hostNetwork
-    ```
-  </Accordion>
-
   <Accordion title="Automatic Labeling" icon="tags">
     Generate namespace labels for PSS enforcement:
     ```yaml
@@ -264,8 +266,10 @@ SELinux provides fine-grained access control using security contexts and policie
   <Accordion title="Migration Assistance" icon="arrows-turn-right">
     Help migrate from PSPs or insecure configurations:
     - Identify pods violating target PSS level
-    - Suggest PodSecurityContext changes
     - Generate compliant manifests
+
+    The per-workload `securityContext` patch above is the part of this that
+    already exists.
   </Accordion>
 </AccordionGroup>
 

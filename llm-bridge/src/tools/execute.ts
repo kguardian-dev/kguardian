@@ -4,7 +4,7 @@ import { brokerGetJSON, auditVerdictsQuery, clusterPolicySupport, BrokerHTTPErro
 import {
   filterByNamespace, compactTrafficSummary, compactPodsSummary, filterAlivePods, compactSvc,
 } from "./compaction.js";
-import { seccompFromBrokerSyscalls } from "./generators/seccomp.js";
+import { seccompForPod } from "./generators/seccomp.js";
 import { computeQuery, selectPodFromLatest, summariseComputeHistory } from "./compute.js";
 import {
   buildQuery, clampToolLimit, trimImagePage, trimProfile, trimProfileDiff, trimProfileList, workloadPath, POSTURE_VALUES,
@@ -17,7 +17,7 @@ import {
 import { notChecked, parseTrustVerdict, trimImageTrust, trimSigners } from "./signing.js";
 import {
   generateNetworkPolicyWithComments, generateCiliumPolicyWithComments, policyToYAML, makePeerResolver,
-  type PeerResolver, type PodInfo, type TrafficRow, type BrokerPodListEntry, type BrokerServiceRecord,
+  type PeerResolver, type PodInfo, type SelectorNoteOptions, type TrafficRow, type BrokerPodListEntry, type BrokerServiceRecord,
 } from "./generators/networkpolicy.js";
 
 // In-process tool execution — this IS the assistant now. Each of the original
@@ -31,6 +31,11 @@ import {
 
 const s = (v: unknown): string => (typeof v === "string" ? v : "");
 const enc = encodeURIComponent;
+
+// A policy handed to a user says what its selectors are built from
+// (networkpolicy.ts, Selector labels): the peer resolver and the generators
+// are both asked for those notes.
+const SELECTOR_NOTES: SelectorNoteOptions = { selectorNotes: true };
 
 /** The (namespace, kind, name) workload key every profile tool needs. */
 function workloadArgs(a: Record<string, unknown>, tool: string): { namespace: string; kind: string; name: string } {
@@ -63,7 +68,7 @@ function makeBrokerPeerResolver(): PeerResolver {
       const v = await brokerGetJSON("/pod/info");
       return Array.isArray(v) ? (v as BrokerPodListEntry[]) : [];
     },
-  });
+  }, SELECTOR_NOTES);
 }
 
 export interface InProcessResult {
@@ -115,14 +120,16 @@ const handlers: Record<string, Handler> = {
       namespace: detail.pod_namespace ?? "",
       ip: detail.pod_ip ?? podIP,
       labels: detail.pod_obj?.metadata?.labels ?? {},
+      workloadSelectorLabels: detail.workload_selector_labels,
+      workloadKind: detail.workload_kind,
       hostNetwork: detail.host_network ?? null,
       workload: detail.workload_name,
     };
     const type = s(a.policy_type) || "kubernetes";
     const brokerPeerResolver = makeBrokerPeerResolver();
     const { policy, comments } = type === "cilium"
-      ? await generateCiliumPolicyWithComments(pod, traffic, brokerPeerResolver)
-      : await generateNetworkPolicyWithComments(pod, traffic, brokerPeerResolver);
+      ? await generateCiliumPolicyWithComments(pod, traffic, brokerPeerResolver, SELECTOR_NOTES)
+      : await generateNetworkPolicyWithComments(pod, traffic, brokerPeerResolver, SELECTOR_NOTES);
     const yaml = policyToYAML(policy, comments);
     // Align with the cluster CNI (issue #1413): never refuse and never
     // silently switch kinds — annotate, so the model (or a scripted
@@ -154,11 +161,16 @@ const handlers: Record<string, Handler> = {
     return warnings.length > 0 ? `${warnings.join("\n")}\n${yaml}` : yaml;
   },
   // Seccomp is generated in-process from the pod's observed syscalls — no
-  // advisor hop. Returned as pretty JSON; the profile is G2-locked to
-  // the frontend and advisor-CLI generators.
+  // advisor hop. Returned as pretty JSON: the profile (G2-locked to the
+  // frontend and advisor-CLI generators) beside the capture tier it was
+  // built from. /pod/syscalls carries no tier, so it is read off the pod
+  // record; a record that cannot be read leaves the tier unknown, which is
+  // never treated as full (seccompForPod).
   generate_seccomp_profile: async (a) => {
-    const syscalls = await brokerGetJSON(`/pod/syscalls/${enc(s(a.pod_name))}`);
-    return JSON.stringify(seccompFromBrokerSyscalls(syscalls), null, 2);
+    const podName = s(a.pod_name);
+    const syscalls = await brokerGetJSON(`/pod/syscalls/${enc(podName)}`);
+    const pod = await brokerGetJSON(`/pod/name/${enc(podName)}`).catch(() => null); // 404 / error ⇒ tier unknown
+    return JSON.stringify(seccompForPod(podName, syscalls, pod), null, 2);
   },
   // --- compute gauges & noisy-neighbour detection ---------------------------
   // The broker computes findings (design D7); these tools only fetch and,

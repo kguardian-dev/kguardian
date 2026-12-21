@@ -443,11 +443,11 @@ fn kyverno(g: &Group, name: &str, enforce: bool) -> Value {
             .enumerate()
             .map(|(i, p)| json!({"name": format!("p{i}"), "intoto": {"type": p}}))
             .collect();
-        for i in 0..atts.len() {
+        for (i, predicate) in g.predicates.iter().enumerate() {
             for cat in ["containers", "initContainers", "ephemeralContainers"] {
                 validations.push(json!({
                     "expression": each(cat, &format!("verifyAttestationSignatures(image, attestations.p{i}, [{list}])")),
-                    "message": format!("{cat}: required attestation {} is missing or not signed by an observed signer", g.predicates[i]),
+                    "message": format!("{cat}: required attestation {predicate} is missing or not signed by an observed signer"),
                 }));
             }
         }

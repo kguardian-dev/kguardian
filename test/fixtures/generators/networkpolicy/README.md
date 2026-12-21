@@ -51,6 +51,74 @@ handoff so the TS ports can be written from it.
 | `standard_stored_peer_identity`, `cilium_stored_peer_identity` | rows carry `peer_kind` pod / service / node; the pod IP is NOW held by another pod ⇒ the stored identity wins |
 | `standard_service_target_port`, `cilium_service_target_port` | egress to Services observed on the Service port ⇒ the backend `targetPort` (numeric ≠ port, named, digit-led name `8080-tcp`, YAML 1.1 word `on` emitted quoted, omitted, multi-port, per-protocol); host-network backed: a named targetPort resolved through the backends' container ports (disagreeing backends ⇒ each number, unresolvable ⇒ kept + comment); a port missing from `spec.ports` and a Service with no ports ⇒ kept + comment; malformed ports (`" 80"`, `0x50`, `1e2`, `+80`, `80.0`) skipped |
 
+## Selector labels
+
+`selector_labels.json` pins which labels a selector is built from, for the policy's
+target and for a peer that resolves to a pod, and what the policy says about it:
+
+- A usable stored workload selector (`workload_selector_labels` on the pod record,
+  which the controller fills for Deployment, StatefulSet and DaemonSet pods) is the
+  selector. Usable means a non-empty map of strings that names none of
+  `revision_label_keys` and that the pod's own labels contain, key for key and
+  value for value: a selector the pod does not carry does not select it. The policy
+  then applies to every pod carrying those labels, and a header block says so and
+  says where its rules came from.
+- Otherwise the selector is the pod's own labels, all of them, exactly as it was
+  before this file existed. Nothing is taken out: the labels left over can be
+  shared with other workloads (a Job and a Deployment from one chart), and the
+  policy would then restrict pods it was never generated for. The policy carries a
+  `# WARNING:` instead, because such a selector stops matching when a label changes
+  (`pod-template-hash` does on every rollout, issue #1494).
+- A pod with no labels and no usable selector keeps what each generator always
+  emitted: an empty selector in the advisor and llm-bridge (it selects the whole
+  namespace), an `app: <pod name>` guess in the frontend. Both now carry a WARNING.
+- A peer selected by its own labels gets a line above its rule: a `# WARNING:` when
+  those labels include one of `revision_label_keys` (the rule stops matching at the
+  peer's next rollout or run and the observed traffic is then denied), a plain note
+  otherwise. A peer selected by a stored selector gets none.
+
+`revision_label_keys` decides what a WARNING names and whether a stored selector is
+trusted. It never changes which labels are emitted.
+
+Each case holds the pod record as the broker serves it, the expected `selector`,
+`target_comments` (the header block when the pod is the target), `peer_selector`
+(`null` when the peer is pinned by its IP) and `peer_comments` (the line above the
+rule). Every implementation runs each case per policy kind as the target, with one
+egress row to `target_scenario` and again with nothing but self-traffic (the
+deny-all path), and as an ingress peer of `peer_scenario.target`; the cases in
+`peer_scenario.stored_cases` also as a peer the row names by its stored identity
+(`peer_kind: pod`), from an address no pod record holds. Cilium selector keys carry
+the `k8s:` prefix in the advisor and llm-bridge output. The policy name is not part
+of it and stays derived from the pod name.
+
+A `frontend` block overrides the expectation where the UI differs, in two ways. A
+pod with no labels gets the `app: <pod name>` guess. And the header of a policy on
+a stored selector says what the UI built the rules from: the advisor and llm-bridge
+read one pod's traffic and say so, while a node in the UI is every live pod that
+shares an identity, with their traffic merged, so its header gives their number and
+names. The cases here are nodes of one pod; nodes of several are covered in the
+frontend's own tests.
+
+The selector notes are opt-in in every generator and on in every path a user
+reaches: `PolicyService` (the CLI), the `generate_network_policy` tool handler, the
+UI's editor hooks. A bare generator call emits none, so the goldens above, which
+the broker also reproduces, are untouched. That is also why the cases are a table:
+the broker's `every_golden_file_has_a_scenario` needs a Rust scenario for every
+`*.golden.yaml` here.
+
+- advisor Go: `advisor/pkg/network/selector_labels_fixture_test.go`, through
+  `PolicyService`
+- llm-bridge TS: `llm-bridge/src/tools/selectorLabels.test.ts`, through the
+  `generate_network_policy` tool
+- frontend TS: `frontend/src/utils/selectorLabels.fixture.test.ts`
+
+Each of the three also asserts that every case whose selector is the pod's own
+labels emits exactly those labels; that test passes against the generators as they
+were before the stored selector was honoured.
+
+The broker export is not held to this file: `profile_export.rs` picks the target's
+labels itself before it calls the generator.
+
 ## Service ports → targetPort
 
 Egress rows to a ClusterIP are recorded pre-DNAT: the controller reads the

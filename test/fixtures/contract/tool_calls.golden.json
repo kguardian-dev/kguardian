@@ -14,7 +14,7 @@
     "content": [
       {
         "type": "text",
-        "text": "{\n  \"defaultAction\": \"SCMP_ACT_ERRNO\",\n  \"architectures\": [\"SCMP_ARCH_X86_64\"],\n  \"syscalls\": [\n    {\n      \"names\": [\"accept4\", \"bind\", \"clone\", \"close\", \"epoll_wait\", \"openat\", \"read\", \"recvfrom\", \"sendto\", \"socket\", \"write\"],\n      \"action\": \"SCMP_ACT_ALLOW\"\n    }\n  ]\n}\n"
+        "text": "{\n  \"pod_name\": \"web-1\",\n  \"namespace\": \"prod\",\n  \"capture\": {\n    \"level\": \"unknown\",\n    \"complete\": false\n  },\n  \"mode\": \"audit\",\n  \"note\": \"The pod record carries no capture tier (a controller that predates tiers writes none), so the capture cannot be shown to be complete. An allow-list built from an incomplete capture blocks syscalls the workload makes, so this profile is audit-only: its defaultAction is SCMP_ACT_LOG, which logs syscalls that are not listed and blocks nothing. For a profile that is safe to enforce, capture this pod at the full tier (pod-template annotation kguardian.dev/syscall-capture: full, or the Helm value syscalls.captureLevel=full), let the workload run, and generate again.\",\n  \"profile\": {\n    \"defaultAction\": \"SCMP_ACT_LOG\",\n    \"architectures\": [\n      \"SCMP_ARCH_X86_64\"\n    ],\n    \"syscalls\": [\n      {\n        \"names\": [\n          \"accept4\",\n          \"bind\",\n          \"clone\",\n          \"close\",\n          \"epoll_wait\",\n          \"openat\",\n          \"read\",\n          \"recvfrom\",\n          \"sendto\",\n          \"socket\",\n          \"write\"\n        ],\n        \"action\": \"SCMP_ACT_ALLOW\"\n      }\n    ]\n  }\n}\n"
       }
     ],
     "structuredContent": {
@@ -91,7 +91,7 @@
     "content": [
       {
         "type": "text",
-        "text": "{\"arch\":\"x86_64\",\"pod_name\":\"web-1\",\"syscalls\":\"accept4,bind,clone,close,epoll_wait,openat,read,recvfrom,sendto,socket,write\"}"
+        "text": "[{\"arch\":\"x86_64\",\"pod_name\":\"web-1\",\"pod_namespace\":\"prod\",\"syscalls\":\"accept4,bind,clone,close,epoll_wait,openat,read,recvfrom,sendto,socket,write\",\"time_stamp\":\"2026-07-20T10:00:00\"}]"
       }
     ],
     "structuredContent": {

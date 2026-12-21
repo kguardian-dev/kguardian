@@ -87,7 +87,7 @@ kguardian is built around four core components, plus an audit-mode evaluator (de
   </Step>
 
   <Step title="CLI Generates">
-    The **CLI** (`kubectl kguardian`) queries the broker, analyzes traffic patterns, and generates ready-to-apply Network Policies and Seccomp profiles.
+    The **CLI** (`kubectl kguardian`) queries the broker, analyzes traffic patterns, and generates Network Policies and Seccomp profiles for you to review before you apply them.
   </Step>
 
   <Step title="UI Visualizes">
@@ -145,8 +145,8 @@ kubectl apply -f ./policies/production-my-app-standard-networkpolicy.yaml
   <Card title="🔜 SELinux Policies" icon="hourglass">
     Planned for future versions
   </Card>
-  <Card title="🔜 Pod Security Standards" icon="hourglass">
-    Auto-generate PSS labels and policies
+  <Card title="✅ Pod Security Standards checks" icon="check">
+    PSS level per workload from the checks kguardian can see, with a recommended `securityContext` patch. Namespace labels are not generated.
   </Card>
 </CardGroup>
 
@@ -188,7 +188,7 @@ kubectl apply -f ./policies/production-my-app-standard-networkpolicy.yaml
 | Feature                       | kguardian | Inspektor Gadget | Security Profiles Operator |
 | :---------------------------- | :-------: | :--------------: | :------------------------: |
 | **Network Policy (K8s)**      | ✅        | ✅               | ❌                         |
-| **Network Policy (Cilium)**   | ✅        | ❌               | ❌                         |
+| **Network Policy (Cilium)**   | ✅        | ✅               | ❌                         |
 | **Seccomp Profile Generation**| ✅        | 📝               | ✅                         |
 | **AppArmor Profile Mgmt**     | 🔜        | ❌               | ✅                         |
 | **Live view (polled, ~5s)**   | ✅        | ❌               | ❌                         |
@@ -196,7 +196,7 @@ kubectl apply -f ./policies/production-my-app-standard-networkpolicy.yaml
 | **eBPF-based**                | ✅        | ✅               | ✅                         |
 
 <Info>
-**kguardian's unique strength:** Generate both Network Policies (K8s + Cilium) and Seccomp profiles from a single eBPF data source with visual exploration via the UI.
+**Where kguardian differs:** network policies (Kubernetes and Cilium) and seccomp profiles come from one stored eBPF baseline that you can explore in the UI.
 </Info>
 
 ## Community & Support
