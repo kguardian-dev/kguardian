@@ -116,6 +116,16 @@ jobs:
       - name: Run govulncheck
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 -format sarif ./... > govulncheck.sarif
 
+      # govulncheck 1.8.0 can list the same call stack twice under one result.
+      # SARIF requires a result's stacks to be unique, so the upload below
+      # rejected the whole file ("stacks contains duplicate item"), the job
+      # failed, and no finding reached the Security tab. Only exact repeats
+      # are dropped: every result and every distinct stack is kept.
+      - name: Drop repeated call stacks from the report
+        run: |
+          jq '(.runs[].results[]? | select(has("stacks")) | .stacks) |= unique' govulncheck.sarif > govulncheck.dedup.sarif
+          mv govulncheck.dedup.sarif govulncheck.sarif
+
       - name: Upload govulncheck results to GitHub Security tab
         uses: github/codeql-action/upload-sarif@33d7b85da1a04171e211befe2c739303b9a4c066 # v4
         if: always()
