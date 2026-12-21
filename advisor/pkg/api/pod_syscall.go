@@ -39,7 +39,7 @@ func GetPodSysCall(podName string) (PodSysCall, error) {
 		return PodSysCall{}, fmt.Errorf("GetPodSysCall: received non-OK HTTP status code: %v", resp.StatusCode)
 	}
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBrokerResponseBytes))
+	body, err := io.ReadAll(limitBody(resp.Body, maxBrokerResponseBytes))
 	if err != nil {
 		log.Error().Err(err).Msg("GetPodSysCall: Error reading response body")
 		return PodSysCall{}, err

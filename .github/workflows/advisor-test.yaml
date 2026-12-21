@@ -10,6 +10,10 @@ on:
     paths:
       - .github/workflows/advisor-test.yaml
       - 'advisor/**'
+      # The advisor mirrors the broker's per-pod traffic row ceiling, and
+      # TestRowCeilingMatchesTheBroker reads it from this file: a broker
+      # change to it has to run that test.
+      - 'broker/src/get.rs'
       - 'test/fixtures/generators/**'
       - 'test/fixtures/posture/**'
       - 'test/fixtures/vulns/**'
@@ -19,6 +23,10 @@ on:
     paths:
       - .github/workflows/advisor-test.yaml
       - 'advisor/**'
+      # The advisor mirrors the broker's per-pod traffic row ceiling, and
+      # TestRowCeilingMatchesTheBroker reads it from this file: a broker
+      # change to it has to run that test.
+      - 'broker/src/get.rs'
       - 'test/fixtures/generators/**'
       - 'test/fixtures/posture/**'
       - 'test/fixtures/vulns/**'
