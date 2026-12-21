@@ -20,8 +20,17 @@ fn gzip(bytes: &[u8]) -> Vec<u8> {
 }
 
 /// An upload body: `names` as components (the first flagged), optionally
-/// one page of a set.
-fn upload_json(
+/// one page of a set, scanned shortly before `now`.
+///
+/// `now` must be the clock the body will be judged against, because the
+/// upload path refuses a `scanned_at` ahead of it. The offline tests
+/// hand `prepare_upload` the fixed `t0()` and so must build their bodies
+/// from `t0()` as well. This fixture used to read the wall clock
+/// whatever the caller's "now" was, and every test that expects an
+/// upload to be accepted began failing once the wall clock was two
+/// hours past `t0()`.
+fn upload_json_at(
+    now: DateTime<Utc>,
     digest: &str,
     epoch: i64,
     names: &[&str],
@@ -45,7 +54,7 @@ fn upload_json(
         "image": {"digest": digest, "digest_kind": "manifest"},
         "source": "node",
         "scanner": {"name": "kguardian-cataloger", "vendor": "kguardian", "version": "0.1.0"},
-        "scanned_at": (Utc::now() - chrono::Duration::hours(2) + chrono::Duration::minutes(epoch.min(60))).to_rfc3339(),
+        "scanned_at": (now - chrono::Duration::hours(2) + chrono::Duration::minutes(epoch.min(60))).to_rfc3339(),
         "format": "kguardian-cataloger",
         "components": comps,
         "epoch": epoch,
@@ -58,6 +67,17 @@ fn upload_json(
         v["page"] = json!({"set_id": format!("scan-{epoch}"), "index": index, "total": total});
     }
     v
+}
+
+/// `upload_json_at` against the wall clock, for the live tests: their
+/// uploads are judged by `Utc::now()` (`upload` below, and the handlers).
+fn upload_json(
+    digest: &str,
+    epoch: i64,
+    names: &[&str],
+    page: Option<(i64, i64)>,
+) -> serde_json::Value {
+    upload_json_at(Utc::now(), digest, epoch, names, page)
 }
 
 // ---------------------------------------------------------------------
@@ -307,12 +327,12 @@ fn epochs_above_the_ceiling_are_refused() {
             StatusCode::UNPROCESSABLE_ENTITY
         );
     }
-    let v = upload_json(&d(1), DEFAULT_MAX_EPOCH + 1, &["a"], None);
+    let v = upload_json_at(t0(), &d(1), DEFAULT_MAX_EPOCH + 1, &["a"], None);
     assert!(matches!(
         parse(v),
         Err(PrepareError::Reject(supplychain::Reject::Invalid(_)))
     ));
-    let mut v = upload_json(&d(1), 1, &["a"], None);
+    let mut v = upload_json_at(t0(), &d(1), 1, &["a"], None);
     v["epoch"] = json!(i64::MAX);
     assert!(matches!(
         parse(v),
@@ -331,7 +351,7 @@ fn epochs_above_the_ceiling_are_refused() {
 
 #[test]
 fn uploads_link_only_the_claimed_digest() {
-    let mut v = upload_json(&d(1), 1, &["a"], None);
+    let mut v = upload_json_at(t0(), &d(1), 1, &["a"], None);
     v["image"]["platform_manifests"] = json!({"linux/arm64": d(9), "linux/amd64": d(8)});
     v["image"]["index_digest"] = json!(d(7));
     v["observed_in"] =
@@ -390,6 +410,8 @@ fn updates_are_validated() {
     assert!(validate_update(&u("done", None)).is_err());
 }
 
+/// Prepare an upload as of the fixed `t0()`. Bodies for this come from
+/// `upload_json_at(t0(), ..)`, never from the wall clock.
 fn parse(v: serde_json::Value) -> Result<Upload, PrepareError> {
     let digest = v["image"]["digest"].as_str().unwrap().to_string();
     prepare_upload(
@@ -401,9 +423,31 @@ fn parse(v: serde_json::Value) -> Result<Upload, PrepareError> {
     )
 }
 
+/// The upload path judges `scanned_at` by the clock it is handed, and
+/// the fixture follows that clock rather than the machine's.
+#[test]
+fn an_upload_is_judged_against_the_clock_it_is_given() {
+    // Epoch 1 is stamped 119 minutes before `now`, whenever this runs.
+    assert_eq!(
+        upload_json_at(t0(), &d(1), 1, &["a"], None)["scanned_at"],
+        "2026-10-03T10:01:00+00:00"
+    );
+    assert!(parse(upload_json_at(t0(), &d(1), 1, &["a"], None)).is_ok());
+
+    // The check that made the old fixture fail is intact: a scan stamped
+    // an hour after `now` is refused, and says why.
+    let ahead = upload_json_at(t0() + chrono::Duration::hours(3), &d(1), 1, &["a"], None);
+    match parse(ahead) {
+        Err(PrepareError::Reject(supplychain::Reject::Invalid(m))) => {
+            assert!(m.starts_with("scanned_at is in the future"), "{m}")
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
 #[test]
 fn uploads_are_node_scanned_and_carry_their_flags_and_meta() {
-    let mut v = upload_json(&d(1), 3, &["busybox", "musl"], None);
+    let mut v = upload_json_at(t0(), &d(1), 3, &["busybox", "musl"], None);
     v["sbom_trust"] = json!("verified");
     v["scanner"]["name"] = json!("someone-else");
     v["components"][1]["interpreted_content"] = json!(true);
@@ -424,7 +468,7 @@ fn uploads_are_node_scanned_and_carry_their_flags_and_meta() {
 
 #[test]
 fn uploads_refuse_other_sources_and_need_an_epoch() {
-    let mut v = upload_json(&d(1), 1, &["a"], None);
+    let mut v = upload_json_at(t0(), &d(1), 1, &["a"], None);
     v["source"] = json!("trivy-operator");
     match parse(v) {
         Err(PrepareError::Reject(supplychain::Reject::Invalid(m))) => {
@@ -432,17 +476,17 @@ fn uploads_refuse_other_sources_and_need_an_epoch() {
         }
         other => panic!("{other:?}"),
     }
-    let mut v = upload_json(&d(1), 1, &["a"], None);
+    let mut v = upload_json_at(t0(), &d(1), 1, &["a"], None);
     v.as_object_mut().unwrap().remove("epoch");
     assert!(matches!(parse(v), Err(PrepareError::Json(_))));
-    let mut v = upload_json(&d(1), 1, &["a"], None);
+    let mut v = upload_json_at(t0(), &d(1), 1, &["a"], None);
     v["completeness"] = json!("complete!");
     assert_eq!(
         parse(v).unwrap().meta.completeness,
         "partial",
         "fails closed"
     );
-    let mut v = upload_json(&d(1), 1, &["a"], None);
+    let mut v = upload_json_at(t0(), &d(1), 1, &["a"], None);
     v.as_object_mut().unwrap().remove("completeness");
     assert_eq!(parse(v).unwrap().meta.completeness, "partial");
 }
@@ -452,7 +496,7 @@ fn the_catalog_route_keeps_4096_paths_and_the_generic_route_16() {
     let paths: Vec<String> = (0..MAX_CATALOG_PATHS + 5)
         .map(|i| format!("/usr/lib/libx{i}.so"))
         .collect();
-    let mut v = upload_json(&d(1), 1, &["big", "small"], None);
+    let mut v = upload_json_at(t0(), &d(1), 1, &["big", "small"], None);
     v["components"][0]["file_paths"] = json!(paths);
     v["components"][0]["files_truncated"] = json!(false);
     let up = parse(v).unwrap();
@@ -482,7 +526,7 @@ fn a_page_over_the_path_budget_is_413_not_parsed() {
     let comps: Vec<serde_json::Value> = (0..n)
         .map(|c| json!({"name": format!("p{c}"), "file_paths": (0..per).map(|i| format!("/b/{i}")).collect::<Vec<_>>()}))
         .collect();
-    let mut v = upload_json(&d(1), 1, &[], None);
+    let mut v = upload_json_at(t0(), &d(1), 1, &[], None);
     v["components"] = json!(comps);
     let body = serde_json::to_vec(&v).unwrap();
     assert!(body.len() < MAX_CATALOG_DECOMPRESSED_BYTES);
@@ -491,7 +535,7 @@ fn a_page_over_the_path_budget_is_413_not_parsed() {
         other => panic!("{other:?}"),
     }
     // A fresh parse gets a fresh budget.
-    assert!(parse(upload_json(&d(1), 1, &["a"], None)).is_ok());
+    assert!(parse(upload_json_at(t0(), &d(1), 1, &["a"], None)).is_ok());
 }
 
 #[test]

@@ -49,7 +49,24 @@ RUN rm -rf src \
 COPY src ./src
 COPY db  ./db
 
+# Mark the real sources as newer than the placeholder build. Removing the
+# placeholders' artifacts above is no longer enough on its own: from cargo
+# 1.100 a package's artifacts and fingerprints live under
+# target/release/build/<package>/<hash>/, which those paths do not reach, and
+# COPY keeps the build context's mtimes, which predate the placeholder build.
+# Cargo then judged the package up to date, compiled nothing, and the image
+# shipped the placeholder `fn main() {}`.
+RUN find src -type f -exec touch {} +
+
 RUN --mount=type=cache,target=/usr/local/cargo/registry cargo build --release
+
+# Refuse to hand on a binary that is the placeholder. With no DATABASE_URL the
+# real broker stops at its startup check; the placeholder prints nothing and
+# exits 0. The pull request build has a smoke test for this, the release build
+# does not, and both build from this file.
+RUN out="$(./target/release/broker 2>&1 || true)"; \
+    echo "$out" | grep -q "DATABASE_URL must be set" \
+    || { echo "broker binary did not reach its startup check: was the placeholder built?"; echo "$out"; exit 1; }
 
 FROM debian:13.7-slim AS app
 
