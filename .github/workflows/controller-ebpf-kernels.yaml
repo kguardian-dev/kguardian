@@ -60,7 +60,16 @@ concurrency:
 
 jobs:
   load:
-    runs-on: ubuntu-latest
+    # Pinned, not ubuntu-latest. vmtest-action (v0.9, its newest release)
+    # always runs `apt-get install qemu-system-x86-64`. On ubuntu-24.04 that
+    # is a virtual package with one provider, qemu-system-x86, and apt picks
+    # it. On ubuntu-26.04, where ubuntu-latest has pointed since 2026-10-24,
+    # it has two (qemu-system-x86 and qemu-system-x86-hwe): apt refuses to
+    # choose ("has no installation candidate") and the job fails before any
+    # VM boots. Installing a provider first does not change that. Go back to
+    # ubuntu-latest once the action names a real package, or with an apt pin
+    # that leaves a single provider installable.
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - name: Checkout
@@ -84,6 +93,10 @@ jobs:
         with:
           toolchain: stable
 
+      # A cache of its own, apart from the one pr-build and the stress run
+      # share for this crate: those jobs build on ubuntu-latest, and target/
+      # holds build scripts and C objects linked against the runner's glibc,
+      # which is newer there than on this job's pinned runner.
       - name: Cache Rust dependencies
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
@@ -92,10 +105,9 @@ jobs:
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
             controller/target/
-          key: ${{ runner.os }}-cargo-controller-test-${{ hashFiles('controller/Cargo.lock') }}
+          key: ${{ runner.os }}-24.04-cargo-controller-test-${{ hashFiles('controller/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-controller-test-
-            ${{ runner.os }}-cargo-controller-
+            ${{ runner.os }}-24.04-cargo-controller-test-
 
       - name: Build the test binary
         working-directory: controller
