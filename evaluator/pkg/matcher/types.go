@@ -53,9 +53,11 @@ type Flow struct {
 	DstPodNamespace string `json:"dstPodNamespace,omitempty"`
 	DstPodName      string `json:"dstPodName,omitempty"`
 	// SrcIP / DstIP carry the L3 addresses observed by the eBPF
-	// controller. Used to match `ipBlock` peers (cidr + except).
-	// Empty string means "unknown" — the matcher then falls back to
-	// pod-selector evaluation only.
+	// controller. Used to match `ipBlock` peers (cidr + except), and to
+	// check a named peer: the pod named on the peer side is taken to be
+	// the peer only if it holds the address on that side (peerPod in
+	// matcher.go). Empty string means "unknown": no ipBlock matches it,
+	// and a peer named without an address is not trusted either.
 	SrcIP string `json:"srcIP,omitempty"`
 	DstIP string `json:"dstIP,omitempty"`
 	// DstPort is the destination port number observed on the wire.
@@ -64,6 +66,22 @@ type Flow struct {
 	Protocol Protocol `json:"protocol"`
 	// Timestamp is when the flow was observed.
 	Timestamp time.Time `json:"timestamp"`
+	// ObservedDirection is the side the flow was captured on: Ingress
+	// for a row captured at the destination pod, Egress for one captured
+	// at the source. When set, only that direction is evaluated and every
+	// policy is NotApplicable in the other one.
+	//
+	// The broker stores one row per capture point, so a pod-to-pod
+	// connection reaches /evaluate twice, once from each end, and with
+	// both pods named either row would otherwise be evaluated in both
+	// directions: every verdict counted twice in a policy's status, and
+	// a row captured before the destination was translated (an egress
+	// row to a Service ClusterIP) contradicted by the other end's row.
+	//
+	// Empty means the caller did not say (a broker older than the
+	// field), and every direction either pod is the subject of is
+	// evaluated, as before.
+	ObservedDirection Direction `json:"observedDirection,omitempty"`
 }
 
 // Verdict is the outcome of evaluating one Flow against one
