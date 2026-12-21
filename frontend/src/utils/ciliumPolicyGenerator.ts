@@ -25,6 +25,7 @@ import {
   isHostNetworkTarget,
   yamlComments,
 } from './hostNetwork';
+import { peerSelectorComment, podSelector, targetSelectorComments, type PolicyNoteOptions } from './selectorLabels';
 
 interface PeerInfo {
   ip: string;
@@ -40,8 +41,13 @@ export function isKubeApiserverService(namespace: string, name: string): boolean
   return namespace === 'default' && name === 'kubernetes';
 }
 
-/** `sources`: listings the caller already holds, see generateNetworkPolicy. */
-export async function generateCiliumNetworkPolicy(pod: PodNodeData, sources: IdentitySources = {}): Promise<CiliumNetworkPolicy> {
+/** `sources`: listings the caller already holds; `options`: the selector
+ *  notes. See generateNetworkPolicy for both. */
+export async function generateCiliumNetworkPolicy(
+  pod: PodNodeData,
+  sources: IdentitySources = {},
+  options: PolicyNoteOptions = {},
+): Promise<CiliumNetworkPolicy> {
   // `unmapped`: observed Service ports spec.ports could not map (see the standard generator).
   const ingressMap = new Map<string, { peer: PeerInfo; ports: Set<string>; unmapped?: Set<string> }>();
   const egressMap = new Map<string, { peer: PeerInfo; ports: Set<string>; unmapped?: Set<string> }>();
@@ -108,6 +114,8 @@ export async function generateCiliumNetworkPolicy(pod: PodNodeData, sources: Ide
   // the host-network facts (see hostNetwork.ts).
   interface PeerPodFacts {
     labels: Record<string, string> | null;
+    // `labels` are the pod's own, not its workload's stored selector.
+    ownLabels?: boolean;
     hostNetwork: boolean | undefined;
     nodeName?: string;
     workloadName?: string;
@@ -138,11 +146,11 @@ export async function generateCiliumNetworkPolicy(pod: PodNodeData, sources: Ide
       // The listing keys pods by name exactly as `/pod/name/{name}` does.
       const podInfo = resolver.index?.podsByName.get(podName) ?? (await apiClient.getPodDetailsByName(podName));
       if (!podInfo) return facts;
-      if (podInfo.workload_selector_labels && Object.keys(podInfo.workload_selector_labels).length > 0) {
-        facts.labels = podInfo.workload_selector_labels;
-      } else if (podInfo.pod_obj?.metadata?.labels && Object.keys(podInfo.pod_obj.metadata.labels).length > 0) {
-        facts.labels = podInfo.pod_obj.metadata.labels;
-      }
+      // The workload's stored selector when usable, else the pod's own labels
+      // as they are (utils/selectorLabels).
+      const selector = podSelector(podInfo);
+      facts.labels = selector.labels;
+      facts.ownLabels = selector.source === 'pod';
       // null/absent host_network (old broker) stays undefined ⇒ legacy rendering.
       if (typeof podInfo.host_network === 'boolean') facts.hostNetwork = podInfo.host_network;
       facts.nodeName = podInfo.node_name || specNodeName(podInfo) || undefined;
@@ -244,10 +252,18 @@ export async function generateCiliumNetworkPolicy(pod: PodNodeData, sources: Ide
         const cidr = peerCIDR(peerInfo.ip);
         return cidr === null ? {} : { cidr };
       }
+      // Say so when the selector is the pod's own labels or the guess below,
+      // not when it is a stored selector, wherever the labels were read from:
+      // the by-name record, or the identity when that read found nothing.
+      const ownLabels = facts.labels ? facts.ownLabels === true : identity.podLabels ? identity.podLabelsOwn === true : true;
+      const selectorComment = options.selectorNotes && ownLabels
+        ? peerSelectorComment(identity.podNamespace || facts.namespace || 'default', identity.podName, labels)
+        : undefined;
       return {
         selector: {
           matchLabels: withPeerNamespace(labels || { app: identity.podName }, identity.podNamespace || facts.namespace),
         },
+        ...(selectorComment && { comment: selectorComment }),
       };
     } else {
       // External IP - the host mask follows the address family: /32 for IPv4,
@@ -376,22 +392,22 @@ export async function generateCiliumNetworkPolicy(pod: PodNodeData, sources: Ide
     egressRules.push(rule);
   }
 
-  // Target pod labels
+  // Target pod labels: see the sibling comment in networkPolicyGenerator.
   const resourceName = pod.pod.pod_identity || pod.pod.pod_name;
-  let targetPodLabels: Record<string, string> = { app: pod.pod.pod_name };
+  const target = podSelector(pod.pod);
+  const targetPodLabels: Record<string, string> = target.labels ?? { app: pod.pod.pod_name };
 
-  if (pod.pod.workload_selector_labels && Object.keys(pod.pod.workload_selector_labels).length > 0) {
-    targetPodLabels = pod.pod.workload_selector_labels;
-  } else if (pod.pod.pod_obj?.metadata?.labels && Object.keys(pod.pod.pod_obj.metadata.labels).length > 0) {
-    targetPodLabels = pod.pod.pod_obj.metadata.labels;
-  }
-
-  const policy: CiliumNetworkPolicy = {
+  const warnings = [
     // Same caveat as the standard generator: a host-network target is not an
     // endpoint Cilium can select with a namespaced endpointSelector. Warn,
     // do not silently hand over an inert policy. (A CCNP + nodeSelector is the
     // real answer and is deliberately not generated here.)
-    ...(isHostNetworkTarget(pod) && { warnings: hostNetworkTargetWarning('cilium', pod.pod.pod_namespace || 'default', hostNetworkTargetName(pod)) }),
+    ...(isHostNetworkTarget(pod) ? hostNetworkTargetWarning('cilium', pod.pod.pod_namespace || 'default', hostNetworkTargetName(pod)) : []),
+    ...(options.selectorNotes ? targetSelectorComments(pod, target) : []),
+  ];
+
+  const policy: CiliumNetworkPolicy = {
+    ...(warnings.length > 0 && { warnings }),
     apiVersion: 'cilium.io/v2',
     kind: 'CiliumNetworkPolicy',
     metadata: {

@@ -9,8 +9,12 @@ import { UNKNOWN_CLUSTER_ENVIRONMENT } from '../types';
 // its explanatory note (standard), a read-only entities chip (Cilium), and the
 // leading WARNING block when the target itself is host-network.
 
+// A record carries the labels its workload's selector matches, as the
+// Broker's do: a stored selector the pod's labels do not contain is not used
+// (utils/selectorLabels).
 const podRecord = (p: Partial<PodInfo> & { pod_name: string; pod_ip: string }): PodInfo => ({
-  pod_namespace: 'default', time_stamp: '2026-09-03T00:00:00', node_name: 'worker-0', is_dead: false, ...p,
+  pod_namespace: 'default', time_stamp: '2026-09-03T00:00:00', node_name: 'worker-0', is_dead: false,
+  pod_obj: { metadata: { labels: p.workload_selector_labels ?? {} } }, ...p,
 });
 const nodeExporter = podRecord({
   pod_name: 'node-exporter-abc12', pod_ip: '10.0.0.20', pod_namespace: 'monitoring', node_name: 'worker-1',

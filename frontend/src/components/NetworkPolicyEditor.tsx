@@ -359,6 +359,11 @@ const NetworkPolicyEditor: React.FC<NetworkPolicyEditorProps> = ({ isOpen, onClo
           {!isLoading && (
             <HostNetworkWarningBanner
               warnings={policyType === 'network' ? policy?.warnings : policyType === 'cilium' ? ciliumPolicy?.warnings : undefined}
+              rules={policyType === 'network'
+                ? [...(policy?.spec.ingress ?? []), ...(policy?.spec.egress ?? [])]
+                : policyType === 'cilium'
+                  ? [...(ciliumPolicy?.spec.ingress ?? []), ...(ciliumPolicy?.spec.egress ?? [])]
+                  : []}
             />
           )}
           {policyType === 'seccomp' && !isLoading && (

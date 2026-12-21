@@ -11,8 +11,12 @@ import { quoteYamlValue } from '../utils/networkPolicyGenerator';
 
 let cni = 'unknown';
 
+// A record carries the labels its workload's selector matches, as the
+// Broker's do: a stored selector the pod's labels do not contain is not used
+// (utils/selectorLabels).
 const podRecord = (p: Partial<PodInfo> & { pod_name: string; pod_ip: string }): PodInfo => ({
-  pod_namespace: 'default', time_stamp: '2026-09-03T00:00:00', node_name: 'worker-0', is_dead: false, ...p,
+  pod_namespace: 'default', time_stamp: '2026-09-03T00:00:00', node_name: 'worker-0', is_dead: false,
+  pod_obj: { metadata: { labels: p.workload_selector_labels ?? {} } }, ...p,
 });
 const api = podRecord({ pod_name: 'api-0', pod_ip: '10.0.0.9', pod_namespace: 'prod', workload_selector_labels: { app: 'api' } });
 
@@ -37,9 +41,11 @@ const target: PodNodeData = {
   traffic: [{ traffic_type: 'EGRESS', traffic_in_out_ip: '10.0.0.9', traffic_in_out_port: '8080', ip_protocol: 'TCP' }],
 } as PodNodeData;
 
+// The first two lines of the document itself: the editor's YAML leads with
+// the comment block saying what the policy selects (utils/selectorLabels).
 const yamlHeader = () => {
   const pre = document.querySelector('pre');
-  return (pre?.textContent ?? '').split('\n').slice(0, 2);
+  return (pre?.textContent ?? '').split('\n').filter((line) => !line.startsWith('#')).slice(0, 2);
 };
 const header = (apiVersion: string, kind: string) => [`apiVersion: ${quoteYamlValue(apiVersion)}`, `kind: ${quoteYamlValue(kind)}`];
 

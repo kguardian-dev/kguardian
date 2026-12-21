@@ -11,8 +11,12 @@ import { UNKNOWN_CLUSTER_ENVIRONMENT } from '../types';
 // generator now writes the reference deny-all out explicitly and the editor
 // has to say what it is, where it cannot be dismissed.
 
+// A record carries the labels its workload's selector matches, as the
+// Broker's do: a stored selector the pod's labels do not contain is not used
+// (utils/selectorLabels).
 const podRecord = (p: Partial<PodInfo> & { pod_name: string; pod_ip: string }): PodInfo => ({
-  pod_namespace: 'default', time_stamp: '2026-09-03T00:00:00', node_name: 'worker-0', is_dead: false, ...p,
+  pod_namespace: 'default', time_stamp: '2026-09-03T00:00:00', node_name: 'worker-0', is_dead: false,
+  pod_obj: { metadata: { labels: p.workload_selector_labels ?? {} } }, ...p,
 });
 const kubeApi: ServiceInfo = {
   svc_ip: '10.96.0.1', svc_name: 'kubernetes', svc_namespace: 'default',
