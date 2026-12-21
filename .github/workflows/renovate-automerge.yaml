@@ -39,7 +39,11 @@ jobs:
           set -euo pipefail
           # Eligible: open, branch renovate/*, labeled `automerge`, NOT
           # `needs-manual-review`, and GitHub reports it mergeable.
-          mapfile -t prs < <(gh pr list --repo "$REPO" --state open --limit 100 \
+          # A plain assignment, not `mapfile < <(gh ...)`: set -e does not see
+          # a failure inside a process substitution, so a rejected token
+          # (HTTP 401) used to leave the list empty and the job green with
+          # "No eligible Renovate PRs." while nothing was being merged.
+          eligible=$(gh pr list --repo "$REPO" --state open --limit 100 \
             --json number,headRefName,labels,mergeable \
             --jq '.[]
               | select(.headRefName | startswith("renovate/"))
@@ -47,10 +51,11 @@ jobs:
               | select([.labels[].name] | index("needs-manual-review") | not)
               | select(.mergeable == "MERGEABLE")
               | .number')
-          if [ "${#prs[@]}" -eq 0 ]; then
+          if [ -z "$eligible" ]; then
             echo "No eligible Renovate PRs."
             exit 0
           fi
+          mapfile -t prs <<<"$eligible"
           for pr in "${prs[@]}"; do
             # Every check must be passing (gh pr checks exits 0). Pending (8) or
             # failing (1) -> skip; the next scheduled run retries once CI settles.
