@@ -58,6 +58,19 @@ frontend.allowedHosts. Restrict it to the names users open the UI on:
   --set 'frontend.allowedHosts={kguardian.example.com}'
 {{- end }}
 
+{{- if not .Values.broker.auth.enabled }}
+
+Broker API auth: OFF. Any pod that can reach the "{{ .Values.broker.service.name }}" Service can
+read everything the Broker has collected and write forged rows (pod specs,
+syscalls, seccomp status). broker.networkPolicy narrows who can reach it; it
+does not authenticate them. Turn auth on with one Secret, a token per scope:
+  kubectl -n {{ .Release.Namespace }} create secret generic kguardian-broker-auth \
+    --from-literal=read="$(openssl rand -hex 32)" \
+    --from-literal=ingest="$(openssl rand -hex 32)"
+  --set broker.auth.enabled=true --set broker.auth.existingSecret=kguardian-broker-auth
+kubectl kguardian then needs the read token: KGUARDIAN_BROKER_TOKEN or --broker-token-file.
+{{- end }}
+
 To check status:
   kubectl -n {{ .Release.Namespace }} get pods -l app.kubernetes.io/instance={{ .Release.Name }}
 
@@ -147,6 +160,18 @@ Gateway: {{ .Values.ai.baseUrl }}{{ if .Values.ai.model }} (model {{ .Values.ai.
 kguardian appends the provider's request path to that base verbatim — if the
 gateway serves it under /v1, that /v1 must be in ai.baseUrl.
 {{- end }}
+{{- /* Through a variable: llmBridge.networkPolicy is absent after --reuse-values from an older release (see llm-bridge/networkpolicy.yaml). */}}
+{{- $llmNetpol := .Values.llmBridge.networkPolicy }}
+{{- if $llmNetpol.enabled }}
+Ingress: NetworkPolicy "{{ .Values.llmBridge.service.name }}" admits the UI pods{{ with $llmNetpol.allowFrom }} and the {{ len . }} peer(s) listed in llmBridge.networkPolicy.allowFrom{{ end }}.
+It is not airtight: a pod's own node is always admitted, so a host-network pod there
+still reaches llm-bridge. It has no effect unless the cluster's CNI enforces NetworkPolicy.
+{{- else }}
+Ingress: no chart NetworkPolicy. Unless you restrict it yourself, any pod that
+can route to the "{{ .Values.llmBridge.service.name }}" Service can reach the assistant's chat route.
+To close the pod network to all but the UI pods (needs a NetworkPolicy-enforcing CNI):
+  --set llmBridge.networkPolicy.enabled=true
+{{- end }}
 {{- if .Values.ai.mcp.enabled }}
 
 MCP endpoint: ENABLED at /mcp on port {{ .Values.llmBridge.container.port }} ({{ if .Values.ai.mcp.auth.existingSecret }}bearer token from Secret "{{ .Values.ai.mcp.auth.existingSecret }}"{{ else }}NO AUTH — ai.mcp.auth.allowUnauthenticated=true{{ end }}).
@@ -154,8 +179,15 @@ Reach it from your workstation:
   kubectl -n {{ .Release.Namespace }} port-forward svc/{{ .Values.llmBridge.service.name }} {{ .Values.llmBridge.service.port }}:{{ .Values.llmBridge.service.port }}
 Then point an MCP client at http://localhost:{{ .Values.llmBridge.service.port }}/mcp
 {{- if not .Values.ai.mcp.auth.existingSecret }}
+{{- if $llmNetpol.enabled }}
+Every peer the llm-bridge NetworkPolicy admits, and anything on the llm-bridge pods'
+own nodes, can read your cluster telemetry from /mcp without a token. Set
+ai.mcp.auth.existingSecret to require one.
+{{- else }}
 Anything that can reach this Service can read your cluster telemetry. Put a
-NetworkPolicy in front of llm-bridge, or set ai.mcp.auth.existingSecret.
+NetworkPolicy in front of llm-bridge (llmBridge.networkPolicy.enabled=true),
+or set ai.mcp.auth.existingSecret.
+{{- end }}
 {{- end }}
 {{- else }}
 
