@@ -189,6 +189,199 @@ func TestHandleEvaluate_MatchesNamespacedPolicy(t *testing.T) {
 	}
 }
 
+// brokerWireFlow is, byte for byte, the body a broker that names peers
+// posts for an INGRESS row at prod/web whose peer it resolved to the pod
+// shop/client-1. Its twin is on the broker's side, in the change that
+// starts sending this body: broker/src/audit.rs,
+// build_flow_emits_the_body_the_evaluator_tests_decode, pins the same
+// bytes. Change one and the other has to follow.
+const brokerWireFlow = `{"srcPodNamespace":"shop","srcPodName":"client-1",` +
+	`"dstPodNamespace":"prod","dstPodName":"web",` +
+	`"srcIP":"10.0.0.2","dstIP":"10.0.0.1","dstPort":8080,"protocol":"TCP",` +
+	`"timestamp":"1970-01-01T00:00:00+00:00","observedDirection":"Ingress"}`
+
+// #2072 from the evaluator's side: the body of a broker that names the
+// peer is decoded, the peer is checked against the pod's address, and a
+// selector rule that admits that pod allows the flow.
+func TestHandleEvaluate_DecodesTheFlowTheBrokerSends(t *testing.T) {
+	s, f := setup(t)
+	f.nsLabels["shop"] = map[string]string{"team": "shop"}
+	f.pods["prod/web"] = &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "prod", Name: "web", Labels: map[string]string{"app": "web"}},
+		Status:     corev1.PodStatus{PodIP: "10.0.0.1", PodIPs: []corev1.PodIP{{IP: "10.0.0.1"}}},
+	}
+	client := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: "client-1", Labels: map[string]string{"app": "client"}},
+		Status:     corev1.PodStatus{PodIP: "10.0.0.2", PodIPs: []corev1.PodIP{{IP: "10.0.0.2"}}},
+	}
+	f.pods["shop/client-1"] = client
+	f.policies["prod"] = []*v1alpha1.AuditNetworkPolicy{{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "prod", Name: "web-allow-shop-clients"},
+		Spec: networkingv1.NetworkPolicySpec{
+			PodSelector: metav1.LabelSelector{MatchLabels: map[string]string{"app": "web"}},
+			PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress},
+			Ingress: []networkingv1.NetworkPolicyIngressRule{{
+				From: []networkingv1.NetworkPolicyPeer{{
+					NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"team": "shop"}},
+					PodSelector:       &metav1.LabelSelector{MatchLabels: map[string]string{"app": "client"}},
+				}},
+				Ports: []networkingv1.NetworkPolicyPort{tcpPort(8080)},
+			}},
+		},
+	}}
+
+	code, got := evaluate(t, s, brokerWireFlow)
+	if code != http.StatusOK {
+		t.Fatalf("status: want 200, got %d", code)
+	}
+	if got["web-allow-shop-clients"] != matcher.VerdictAllow {
+		t.Errorf("want Allow for the named, confirmed peer, got %v", got)
+	}
+
+	// The same body once the address has moved to another pod: the name
+	// no longer describes the peer, and the rule does not match.
+	client.Status = corev1.PodStatus{PodIP: "10.0.0.99", PodIPs: []corev1.PodIP{{IP: "10.0.0.99"}}}
+	_, got = evaluate(t, s, brokerWireFlow)
+	if got["web-allow-shop-clients"] != matcher.VerdictWouldDeny {
+		t.Errorf("want WouldDeny once client-1 no longer holds 10.0.0.2, got %v", got)
+	}
+}
+
+// observedFixture is one pod-to-pod connection, client-1 to web-1:8080,
+// under two policies: web's ingress policy admits the client, and the
+// client's egress policy has no rules, so the connection would be denied
+// on the way out.
+func observedFixture(t *testing.T) (*Server, string) {
+	t.Helper()
+	s, f := setup(t)
+	pod := func(name, ip, app string) *corev1.Pod {
+		return &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "prod", Name: name, Labels: map[string]string{"app": app}},
+			Status:     corev1.PodStatus{PodIP: ip, PodIPs: []corev1.PodIP{{IP: ip}}},
+		}
+	}
+	f.pods["prod/web-1"] = pod("web-1", "10.0.0.1", "web")
+	f.pods["prod/client-1"] = pod("client-1", "10.0.0.2", "client")
+	f.policies["prod"] = []*v1alpha1.AuditNetworkPolicy{
+		{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "prod", Name: "web-allow-clients"},
+			Spec: networkingv1.NetworkPolicySpec{
+				PodSelector: metav1.LabelSelector{MatchLabels: map[string]string{"app": "web"}},
+				PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress},
+				Ingress: []networkingv1.NetworkPolicyIngressRule{{
+					From: []networkingv1.NetworkPolicyPeer{{
+						PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "client"}},
+					}},
+					Ports: []networkingv1.NetworkPolicyPort{tcpPort(8080)},
+				}},
+			},
+		},
+		{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "prod", Name: "client-no-egress"},
+			Spec: networkingv1.NetworkPolicySpec{
+				PodSelector: metav1.LabelSelector{MatchLabels: map[string]string{"app": "client"}},
+				PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeEgress},
+			},
+		},
+	}
+	// The flow as the broker posts it for either row of the connection
+	// once both pods are named.
+	flow := `"srcPodNamespace":"prod","srcPodName":"client-1","dstPodNamespace":"prod","dstPodName":"web-1",` +
+		`"srcIP":"10.0.0.2","dstIP":"10.0.0.1","dstPort":8080,"protocol":"TCP"`
+	return s, flow
+}
+
+func evaluate(t *testing.T, s *Server, body string) (int, map[string]matcher.Verdict) {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	s.handleEvaluate(rec, httptest.NewRequest(http.MethodPost, "/evaluate", strings.NewReader(body)))
+	verdicts := map[string]matcher.Verdict{}
+	if rec.Code == http.StatusOK {
+		for _, r := range decode(t, rec.Body).Results {
+			verdicts[r.PolicyName] = r.Verdict
+		}
+	}
+	return rec.Code, verdicts
+}
+
+// A broker that does not send observedDirection is answered as before the
+// field existed: with both pods named, each is a subject, so one row
+// yields a verdict in both directions.
+func TestHandleEvaluate_WithoutObservedDirectionBothSidesAreSubjects(t *testing.T) {
+	s, flow := observedFixture(t)
+	code, got := evaluate(t, s, "{"+flow+"}")
+	if code != http.StatusOK {
+		t.Fatalf("status: want 200, got %d", code)
+	}
+	if got["web-allow-clients"] != matcher.VerdictAllow || got["client-no-egress"] != matcher.VerdictWouldDeny {
+		t.Errorf("want ingress Allow and egress WouldDeny, got %v", got)
+	}
+	if s.denied.Load() != 1 {
+		t.Errorf("denied counter: want 1, got %d", s.denied.Load())
+	}
+}
+
+// With observedDirection the row is evaluated, and counted, only on the
+// side it was captured at. The connection's other row carries the other
+// direction, so between them each verdict is counted once.
+func TestHandleEvaluate_ObservedDirectionCountsOnlyTheCapturedSide(t *testing.T) {
+	// The INGRESS row, captured at web-1: the client's egress policy is
+	// not this row's to judge, and its WouldDeny is not counted here.
+	s, flow := observedFixture(t)
+	code, got := evaluate(t, s, "{"+flow+`,"observedDirection":"Ingress"}`)
+	if code != http.StatusOK {
+		t.Fatalf("status: want 200, got %d", code)
+	}
+	if got["web-allow-clients"] != matcher.VerdictAllow || got["client-no-egress"] != matcher.VerdictNotApplicable {
+		t.Errorf("ingress row: want Allow and NotApplicable, got %v", got)
+	}
+	if s.denied.Load() != 0 {
+		t.Errorf("ingress row: denied counter: want 0, got %d", s.denied.Load())
+	}
+
+	// The EGRESS row, captured at client-1.
+	s, flow = observedFixture(t)
+	_, got = evaluate(t, s, "{"+flow+`,"observedDirection":"Egress"}`)
+	if got["web-allow-clients"] != matcher.VerdictNotApplicable || got["client-no-egress"] != matcher.VerdictWouldDeny {
+		t.Errorf("egress row: want NotApplicable and WouldDeny, got %v", got)
+	}
+	if s.denied.Load() != 1 {
+		t.Errorf("egress row: denied counter: want 1, got %d", s.denied.Load())
+	}
+}
+
+// The field is optional in every spelling of "not there": left out, an
+// empty string, or null. All three are the older broker's body.
+func TestHandleEvaluate_EmptyOrNullObservedDirectionIsAbsent(t *testing.T) {
+	for _, absent := range []string{``, `,"observedDirection":""`, `,"observedDirection":null`} {
+		s, flow := observedFixture(t)
+		code, got := evaluate(t, s, "{"+flow+absent+"}")
+		if code != http.StatusOK {
+			t.Fatalf("body ending %q: want 200, got %d", absent, code)
+		}
+		if got["web-allow-clients"] != matcher.VerdictAllow || got["client-no-egress"] != matcher.VerdictWouldDeny {
+			t.Errorf("body ending %q: want both directions evaluated, got %v", absent, got)
+		}
+	}
+}
+
+// The contract is closed: exactly "Ingress" or "Egress". Anything else
+// would match neither side and return NotApplicable for every policy, so
+// it is refused and a broker sending one finds out. A third value
+// therefore needs an evaluator that knows it to be released first.
+func TestHandleEvaluate_RejectsAnUnknownObservedDirection(t *testing.T) {
+	for _, bad := range []string{"ingress", "EGRESS", "Sideways"} {
+		s, flow := observedFixture(t)
+		code, _ := evaluate(t, s, "{"+flow+`,"observedDirection":"`+bad+`"}`)
+		if code != http.StatusBadRequest {
+			t.Errorf("observedDirection %q: want 400, got %d", bad, code)
+		}
+		if s.denied.Load() != 0 {
+			t.Errorf("observedDirection %q: nothing may be counted, got %d", bad, s.denied.Load())
+		}
+	}
+}
+
 // Regression test for kguardian-dev/kguardian#880.
 //
 // When a flow matches no policies, the response was `{"results":null}`

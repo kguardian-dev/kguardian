@@ -247,8 +247,15 @@ func dedupPolicyTypes(in []networkingv1.PolicyType) []networkingv1.PolicyType {
 	return out
 }
 
-// subjectPod returns the pod the policy targets for the given direction.
+// subjectPod returns the pod the policy targets for the given direction,
+// or nil when the flow has no subject there: the pod is unknown, or the
+// caller said which side the flow was observed on and this is the other
+// one (see Flow.ObservedDirection). Both callers report a nil subject as
+// NotApplicable.
 func subjectPod(flow Flow, dir Direction, lookup Lookup) *corev1.Pod {
+	if flow.ObservedDirection != "" && flow.ObservedDirection != dir {
+		return nil
+	}
 	switch dir {
 	case DirectionIngress:
 		return lookup.GetPod(flow.DstPodNamespace, flow.DstPodName)
@@ -258,15 +265,59 @@ func subjectPod(flow Flow, dir Direction, lookup Lookup) *corev1.Pod {
 	return nil
 }
 
-// peerPod returns the "other side" of the flow relative to the subject.
+// peerPod returns the "other side" of the flow relative to the subject,
+// or nil when the pod the flow names cannot be taken to be that side.
+//
+// The name is the broker's attribution of an address, made when the flow
+// was ingested; the labels a selector is matched against are the ones
+// the pod with that name has now. The two only describe the same peer
+// if that pod holds the address the flow carries on that side. Without
+// the check a name alone decides the verdict, and the error is an Allow:
+// an address since reused by another pod, or a host-network pod named
+// for a node address, would satisfy a selector the real peer does not.
+// An Allow that enforcement would not give is the wrong way for an
+// audit to fail.
+//
+// A host-network pod is never a selector peer, whatever it is named: its
+// address is the node's, and a NetworkPolicy podSelector does not select
+// it. Nor is a pod that has finished: see the phase check below.
 func peerPod(flow Flow, dir Direction, lookup Lookup) *corev1.Pod {
+	var pod *corev1.Pod
 	switch dir {
 	case DirectionIngress:
-		return lookup.GetPod(flow.SrcPodNamespace, flow.SrcPodName)
+		pod = lookup.GetPod(flow.SrcPodNamespace, flow.SrcPodName)
 	case DirectionEgress:
-		return lookup.GetPod(flow.DstPodNamespace, flow.DstPodName)
+		pod = lookup.GetPod(flow.DstPodNamespace, flow.DstPodName)
 	}
-	return nil
+	if pod == nil || pod.Spec.HostNetwork || !podHoldsIP(pod, peerIP(flow, dir)) {
+		return nil
+	}
+	// A finished pod still lists its address after the CNI has given it
+	// to another pod. A terminating one is still running and holds it.
+	if pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
+		return nil
+	}
+	return pod
+}
+
+// podHoldsIP reports whether ip is one of the pod's own addresses, in
+// either family. Compared as addresses, not as strings, so the spelling
+// of an IPv6 address does not matter. An empty or unparseable ip is held
+// by no pod.
+func podHoldsIP(pod *corev1.Pod, ip string) bool {
+	addr := net.ParseIP(ip)
+	if addr == nil {
+		return false
+	}
+	if held := net.ParseIP(pod.Status.PodIP); held != nil && held.Equal(addr) {
+		return true
+	}
+	for _, podIP := range pod.Status.PodIPs {
+		if held := net.ParseIP(podIP.IP); held != nil && held.Equal(addr) {
+			return true
+		}
+	}
+	return false
 }
 
 // evaluateRules walks the relevant rule list and returns (allowed, reason).
@@ -315,6 +366,11 @@ func evaluateRules(flow Flow, policy *v1alpha1.AuditNetworkPolicy, dir Direction
 // cases that's `flow.Dst*`. Centralising this here documents the
 // invariant.
 func portTargetPod(flow Flow, dir Direction, lookup Lookup) *corev1.Pod {
+	// For egress the destination is the peer, and a named port can only
+	// be resolved on a peer the flow is known to belong to (see peerPod).
+	if dir == DirectionEgress {
+		return peerPod(flow, dir, lookup)
+	}
 	return lookup.GetPod(flow.DstPodNamespace, flow.DstPodName)
 }
 
