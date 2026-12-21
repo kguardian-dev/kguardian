@@ -344,6 +344,7 @@ The Controller **must** run on every node you want to monitor. Use node selector
   <Accordion icon="key" title="Data Access">
     - The Broker API is **unauthenticated by default**, with opt-in [scoped bearer tokens](/api-reference/introduction#authentication) via `broker.auth`: `read` (frontend proxy, llm-bridge, CLI), `ingest` (controller), `supplychain` (supply-chain writes) and optional `admin`. Every route declares its scope. `/health` and `/metrics` stay open
     - The chart can also manage a **NetworkPolicy** restricting Broker access
+    - The LLM Bridge's chat route is **unauthenticated by default** too. `ai.chat.auth.existingSecret` makes it [require a bearer token](/installation#require-a-token-on-the-chat-route), which the UI server adds to the chat requests it proxies. That needs LLM Bridge and UI images newer than v1.13.2 and v1.21.1, and the chart refuses to render the value on older version tags
     - For production, additionally consider:
       - Ingress with authentication (OAuth2 proxy, etc.)
       - mTLS between components

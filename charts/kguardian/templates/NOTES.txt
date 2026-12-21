@@ -194,6 +194,42 @@ or set ai.mcp.auth.existingSecret.
 MCP endpoint: disabled. Serve kguardian's tools to external MCP clients with:
   --set ai.mcp.enabled=true --set ai.mcp.auth.existingSecret=<token-secret>
 {{- end }}
+{{- $chatSecret := ((.Values.ai.chat | default dict).auth | default dict).existingSecret | default "" | toString | trim }}
+{{- $bridgeAge := include "kguardian.imageAge" (dict "image" .Values.llmBridge.image "max" "1.13.2") }}
+{{- $frontendAge := include "kguardian.imageAge" (dict "image" .Values.frontend.image "max" "1.21.1") }}
+{{- if $chatSecret }}
+
+Chat route: the bearer token in Secret "{{ $chatSecret }}" is mounted on llm-bridge and the frontend.
+llm-bridge requires it on /api/chat/stream, and the UI's /llm-api proxy sends it. Reaching the
+route is not enough to use it: a request without the token gets a 401.
+{{- if and (eq $bridgeAge "new") (eq $frontendAge "new") }}
+The chart checked both image tags: they are newer than llm-bridge v1.13.2 and frontend v1.21.1,
+the last releases that ignore the token.
+{{- else }}
+The chart could not check the {{ if ne $bridgeAge "new" }}llm-bridge{{ if ne $frontendAge "new" }} and frontend{{ end }}{{ else }}frontend{{ end }} image: a digest, or a tag that is not a version,
+does not say what the image contains. Releases up to llm-bridge v1.13.2 and frontend v1.21.1
+ignore the token: an llm-bridge that old leaves the route OPEN, and a frontend that old sends
+none, so the assistant gets 401s.
+{{- end }}
+Confirm the route takes the token (the line is logged once, at startup, at info level):
+  kubectl -n {{ .Release.Namespace }} logs deploy/{{ .Values.llmBridge.service.name }} | grep 'Chat endpoint'
+must print: Chat endpoint: /api/chat/stream (auth: bearer token required)
+{{- end }}
+{{- with include "kguardian.allowedModels" . }}
+
+Model allowlist: a chat request may name only {{ . | replace "," ", " }} (ai.allowedModels).
+{{- if eq $bridgeAge "new" }}
+The chart checked the llm-bridge image tag: it is newer than llm-bridge v1.13.2, the last
+release that ignores the list.
+{{- else }}
+The chart could not check the llm-bridge image: a digest, or a tag that is not a version, does
+not say what the image contains. Releases up to llm-bridge v1.13.2 ignore the list and pass
+any model through.
+{{- end }}
+Confirm the list is in force (the line is logged once, at startup, at info level):
+  kubectl -n {{ $.Release.Namespace }} logs deploy/{{ $.Values.llmBridge.service.name }} | grep 'Models a request may name'
+must print the ids above.
+{{- end }}
 {{- else }}
 
 AI assistant: disabled. Enable it with one value, one provider, one secret:
