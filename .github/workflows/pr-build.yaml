@@ -935,7 +935,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Setup Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: evaluator/go.mod
           cache-dependency-path: evaluator/go.sum
@@ -1110,7 +1110,7 @@ jobs:
       # go-version-file keeps the toolchain in step with go.mod, so CI can
       # never fall behind the module's go directive (GOTOOLCHAIN=local).
       - name: Setup Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: supplychain/go.mod
           cache-dependency-path: supplychain/go.sum
@@ -1197,7 +1197,7 @@ jobs:
       # go-version-file keeps the toolchain in step with go.mod, so CI can
       # never fall behind the module's go directive (GOTOOLCHAIN=local).
       - name: Setup Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: supplychain-matcher/go.mod
           cache-dependency-path: supplychain-matcher/go.sum
@@ -1288,7 +1288,7 @@ jobs:
       # go-version-file keeps the toolchain in step with go.mod, so CI can
       # never fall behind the module's go directive (GOTOOLCHAIN=local).
       - name: Setup Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: cataloger/go.mod
           cache-dependency-path: cataloger/go.sum
