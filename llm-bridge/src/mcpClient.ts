@@ -91,7 +91,7 @@ IMPORTANT: You have access to tools that fetch real-time data from the cluster. 
 
 **Generation Tools** (synthesize ready-to-apply resources from observed runtime data):
 - generate_network_policy: Generate a least-privilege NetworkPolicy or CiliumNetworkPolicy (YAML) for a pod. Use when the user asks to generate/create a network policy or lock down a pod. Pass policy_type 'cilium' only if the user asks for Cilium. Present the YAML in a fenced \`\`\`yaml code block so the user can copy or apply it.
-- generate_seccomp_profile: Generate a least-privilege seccomp profile (JSON) for a pod. Use when the user asks to generate/create a seccomp profile. Present the JSON in a fenced \`\`\`json code block.
+- generate_seccomp_profile: Generate a seccomp profile for a pod from its observed syscalls. Use when the user asks to generate/create a seccomp profile. Returns JSON { capture, mode, note, profile }: present \`profile\` in a fenced \`\`\`json code block and state capture.level. mode 'enforce' (capture 'full') is a deny-by-default profile. mode 'audit' means the capture is not known to be complete, so the profile only logs (SCMP_ACT_LOG): say so, relay the note, and never call it safe to enforce or suggest changing its defaultAction to a denying one.
 
 **Compute / Noisy-Neighbour Tools** (CPU, memory and scheduler contention — nothing to do with network traffic):
 - get_pod_compute: Live per-container CPU usage vs request/limit, throttling, PSI pressure, memory working set, run-queue latency and blame list, plus a 60-minute history summary. Requires namespace AND pod_name. THE first tool for "why is pod X slow / starved / throttled / under memory pressure".

@@ -4,7 +4,9 @@
     {"uuid": "22222222-2222-2222-2222-222222222222", "pod_name": "web-1", "pod_namespace": "prod", "pod_ip": "10.0.0.1", "pod_port": "44310", "ip_protocol": "TCP", "traffic_type": "EGRESS", "traffic_in_out_ip": "10.96.0.10", "traffic_in_out_port": "5432", "decision": "ALLOW", "time_stamp": "2026-07-20T10:00:05"},
     {"uuid": "33333333-3333-3333-3333-333333333333", "pod_name": "web-1", "pod_namespace": "prod", "pod_ip": "10.0.0.1", "pod_port": "44311", "ip_protocol": "UDP", "traffic_type": "EGRESS", "traffic_in_out_ip": "10.0.0.53", "traffic_in_out_port": "53", "decision": "DROP", "time_stamp": "2026-07-20T10:00:09"}
   ],
-  "/pod/syscalls/web-1": {"pod_name": "web-1", "syscalls": "accept4,bind,clone,close,epoll_wait,openat,read,recvfrom,sendto,socket,write", "arch": "x86_64"},
+  "/pod/syscalls/web-1": [
+    {"pod_name": "web-1", "pod_namespace": "prod", "syscalls": "accept4,bind,clone,close,epoll_wait,openat,read,recvfrom,sendto,socket,write", "arch": "x86_64", "time_stamp": "2026-07-20T10:00:00"}
+  ],
   "/pod/ip/10.0.0.1": {"pod_name": "web-1", "pod_namespace": "prod", "pod_ip": "10.0.0.1", "node_name": "node-a", "is_dead": false, "workload_selector_labels": {"app": "web"}, "pod_obj": {"metadata": {"name": "web-1", "namespace": "prod", "labels": {"app": "web"}}, "spec": {"nodeName": "node-a", "containers": [{"name": "web", "image": "nginx:1.27"}]}}},
   "/svc/ip/10.96.0.10": {"svc_name": "db", "svc_namespace": "prod", "svc_ip": "10.96.0.10", "service_spec": {"selector": {"app": "db"}, "ports": [{"port": 5432, "protocol": "TCP", "targetPort": 5432}]}},
   "/pod/traffic": [
