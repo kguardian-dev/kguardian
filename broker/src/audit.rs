@@ -56,6 +56,14 @@ struct Flow<'a> {
     dst_port: i32,
     protocol: &'a str,
     timestamp: String,
+    /// The side the row was captured on, so the evaluator evaluates and
+    /// counts that direction only (matcher.Flow.ObservedDirection). An
+    /// evaluator older than the field ignores it and answers for both
+    /// pods; `is_observed_direction` drops what it should not have sent.
+    /// That keeps the stored verdicts right and nothing else: see the
+    /// deployment order on `build_flow_for_traffic`.
+    #[serde(rename = "observedDirection")]
+    observed_direction: &'static str,
 }
 
 /// Wire format returned by the evaluator — one entry per
@@ -159,19 +167,6 @@ pub(crate) fn audit_eval_timeout_ms() -> u64 {
         .unwrap_or(DEFAULT_AUDIT_EVAL_TIMEOUT_MS)
 }
 
-/// Build a `Flow` for the evaluator from a single `PodTraffic` row.
-///
-/// Returns `None` when `traffic_type` is missing or unrecognised (any
-/// value that isn't "INGRESS"/"EGRESS" after trim + uppercase). The
-/// direction is matched case-insensitively to stay aligned with the
-/// evaluator's matcher and the mcp-server's compactor, both of which
-/// normalise case; that consistency prevents a silent-skip cliff if a
-/// future producer ever writes a different case.
-///
-/// Extracted out of `evaluate_and_persist` so the direction → Flow
-/// shape mapping (which is the contract the evaluator's matcher
-/// depends on) can be pinned by unit tests without spinning up the
-/// async runtime + reqwest client.
 /// Returns true when a verdict from the evaluator should be persisted
 /// to audit_verdicts. The evaluator emits three verdict kinds:
 ///   - "Allow"          — flow matched an allow rule
@@ -193,35 +188,154 @@ fn is_persistable_verdict(verdict: &str) -> bool {
     verdict == "Allow" || verdict == "WouldDeny"
 }
 
-fn build_flow_for_traffic(traffic: &PodTraffic) -> Option<Flow<'_>> {
+/// Which side of a flow the row's own pod is on: the destination of an
+/// INGRESS row, the source of an EGRESS row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Direction {
+    Ingress,
+    Egress,
+}
+
+impl Direction {
+    /// `Result.direction` as the evaluator spells it (matcher.Direction).
+    fn as_str(self) -> &'static str {
+        match self {
+            Direction::Ingress => "Ingress",
+            Direction::Egress => "Egress",
+        }
+    }
+}
+
+/// The direction a row was observed in, or `None` when `traffic_type`
+/// is missing or unrecognised (anything that isn't "INGRESS"/"EGRESS"
+/// after trim + uppercase). Matched case-insensitively to stay aligned
+/// with the evaluator's matcher and the mcp-server's compactor, both of
+/// which normalise case; that consistency prevents a silent-skip cliff
+/// if a future producer ever writes a different case.
+fn observed_direction(traffic: &PodTraffic) -> Option<Direction> {
     let raw_traffic_type = traffic.traffic_type.as_deref().unwrap_or("");
-    let normalised = raw_traffic_type.trim().to_ascii_uppercase();
+    match raw_traffic_type.trim().to_ascii_uppercase().as_str() {
+        "INGRESS" => Some(Direction::Ingress),
+        "EGRESS" => Some(Direction::Egress),
+        _ => None,
+    }
+}
+
+/// Returns true when a result is for the direction the row was observed
+/// in.
+///
+/// With both ends of a flow named, each pod is the subject of its own
+/// policies, and an evaluator that is not told otherwise answers in
+/// both directions. The other direction belongs to the peer's own row:
+/// a pod-to-pod connection is captured at both ends, as an EGRESS row
+/// on the client's node and an INGRESS row on the server's, so keeping
+/// both directions from each would store every pod-to-pod verdict
+/// twice.
+///
+/// The Flow says which side it was observed on (`observedDirection`)
+/// and a current evaluator answers, and counts, that side only, so for
+/// it this drops nothing. It stays for an evaluator older than the
+/// field, which ignores it and still answers for both.
+///
+/// Compared exactly, for the reason `is_persistable_verdict` is.
+fn is_observed_direction(result_direction: &str, observed: Direction) -> bool {
+    result_direction == observed.as_str()
+}
+
+/// The peer's pod identity, when the row carries one the evaluator can
+/// match selectors against.
+///
+/// Only `peer_kind = "pod"` qualifies, and only with both halves of the
+/// name. Everything else is forwarded by IP alone, which is what the
+/// evaluator matches `ipBlock` rules on:
+///
+/// - `"node"` is a host-network pod. Its address is the node's, and a
+///   NetworkPolicy podSelector never selects it (see
+///   `PodDetail::host_network`), so naming the pod here would report an
+///   Allow the CNI would not give. The broker only knows a pod is
+///   host-network from its manifest; one whose controller posted none
+///   resolves as `"pod"` and is named here, which is one reason the
+///   evaluator checks the name itself (see `build_flow_for_traffic`).
+/// - `"service"` is a ClusterIP. A policy is enforced against the
+///   backend pod the connection is translated to, and the row does not
+///   say which one that was.
+/// - `None` is an address nothing claimed when the row was ingested: an
+///   external peer, or a pod whose `/pod/spec` had not arrived yet. The
+///   late-resolve pass (peer.rs) may name it afterwards, but it rewrites
+///   the stored row only. Audit evaluation runs once, on the copy of the
+///   row the ingest handler enqueued, so such a flow keeps the verdict
+///   it got without an identity. Stored rows are never replayed, which
+///   is also why rows from before the peer columns existed (all NULL)
+///   never reach this function.
+fn peer_pod_identity(traffic: &PodTraffic) -> Option<(&str, &str)> {
+    if traffic.peer_kind.as_deref() != Some(crate::peer::PEER_KIND_POD) {
+        return None;
+    }
+    let namespace = traffic
+        .peer_namespace
+        .as_deref()
+        .filter(|s| !s.is_empty())?;
+    let name = traffic.peer_name.as_deref().filter(|s| !s.is_empty())?;
+    Some((namespace, name))
+}
+
+/// Build a `Flow` for the evaluator from a single `PodTraffic` row.
+///
+/// Returns `None` when the row has no usable direction (see
+/// `observed_direction`).
+///
+/// The row's own pod is the destination of an INGRESS row and the
+/// source of an EGRESS row. The other side is the peer: always its IP,
+/// plus its namespace and name when the ingest resolver stamped a pod
+/// on the row (see `peer_pod_identity`). Without that identity the
+/// evaluator looks up pod ""/"" and no podSelector or namespaceSelector
+/// rule can match, so every such rule reports WouldDeny for pod-to-pod
+/// traffic.
+///
+/// The identity is the one stamped when the flow was captured, by
+/// namespace and name, and the evaluator does not take it on trust. It
+/// looks the name up in its own pod informer and treats the peer as
+/// unknown, matching no selector, unless that pod exists, is not
+/// host-network, has not finished and holds the peer IP sent here. A
+/// name the address has since moved away from therefore costs a
+/// WouldDeny, never an Allow.
+///
+/// DEPLOYMENT ORDER. That check, and `observedDirection`, are the
+/// evaluator's. An evaluator that predates them must not be sent these
+/// bodies: it takes the name without checking the address, so a stale
+/// name can produce an Allow, and it counts both directions of every
+/// flow in the policy's `.status.evaluation`, which then disagrees with
+/// the verdicts stored here. Release and deploy the evaluator first.
+///
+/// Extracted out of `evaluate_and_persist` so the direction → Flow
+/// shape mapping (which is the contract the evaluator's matcher
+/// depends on) can be pinned by unit tests without spinning up the
+/// async runtime + reqwest client.
+fn build_flow_for_traffic(traffic: &PodTraffic) -> Option<Flow<'_>> {
+    let (peer_ns, peer_name) = peer_pod_identity(traffic).unzip();
+    let observed = observed_direction(traffic)?;
     // INGRESS: pod_name/pod_namespace is the destination.
     // EGRESS: pod_name/pod_namespace is the source.
-    let (src_ns, src_name, src_ip, dst_ns, dst_name, dst_ip, dst_port_str) =
-        match normalised.as_str() {
-            "INGRESS" => (
-                None,
-                // We don't know the source pod identity from PodTraffic alone.
-                None,
-                traffic.traffic_in_out_ip.as_deref(),
-                traffic.pod_namespace.as_deref(),
-                traffic.pod_name.as_deref(),
-                traffic.pod_ip.as_deref(),
-                traffic.pod_port.as_deref().unwrap_or("0"),
-            ),
-            "EGRESS" => (
-                traffic.pod_namespace.as_deref(),
-                traffic.pod_name.as_deref(),
-                traffic.pod_ip.as_deref(),
-                None,
-                // Destination pod is identified by IP only here.
-                None,
-                traffic.traffic_in_out_ip.as_deref(),
-                traffic.traffic_in_out_port.as_deref().unwrap_or("0"),
-            ),
-            _ => return None,
-        };
+    let (src_ns, src_name, src_ip, dst_ns, dst_name, dst_ip, dst_port_str) = match observed {
+        Direction::Ingress => (
+            peer_ns,
+            peer_name,
+            traffic.traffic_in_out_ip.as_deref(),
+            traffic.pod_namespace.as_deref(),
+            traffic.pod_name.as_deref(),
+            traffic.pod_ip.as_deref(),
+            traffic.pod_port.as_deref().unwrap_or("0"),
+        ),
+        Direction::Egress => (
+            traffic.pod_namespace.as_deref(),
+            traffic.pod_name.as_deref(),
+            traffic.pod_ip.as_deref(),
+            peer_ns,
+            peer_name,
+            traffic.traffic_in_out_ip.as_deref(),
+            traffic.traffic_in_out_port.as_deref().unwrap_or("0"),
+        ),
+    };
 
     let dst_port: i32 = dst_port_str.parse().unwrap_or(0);
     let protocol = traffic.ip_protocol.as_deref().unwrap_or("TCP");
@@ -236,6 +350,7 @@ fn build_flow_for_traffic(traffic: &PodTraffic) -> Option<Flow<'_>> {
         dst_port,
         protocol,
         timestamp: traffic.time_stamp.and_utc().to_rfc3339(),
+        observed_direction: observed.as_str(),
     })
 }
 
@@ -503,11 +618,17 @@ impl AuditClient {
         // in scope, and most produce NotApplicable; storing them all
         // would inflate audit_verdicts by 1-2 orders of magnitude with
         // no analytical value.
+        //
+        // Only the direction this row was observed in is kept; the
+        // opposite one is the peer's own row to report (see
+        // is_observed_direction).
+        let observed = observed_direction(&traffic);
         let now = Utc::now().naive_utc();
         let to_insert: Vec<AuditVerdictInsert> = body
             .results
             .into_iter()
             .filter(|r| is_persistable_verdict(&r.verdict))
+            .filter(|r| observed.is_some_and(|d| is_observed_direction(&r.direction, d)))
             .map(|r| AuditVerdictInsert {
                 policy_uid: r.policy_uid,
                 policy_namespace: r.policy_namespace,
@@ -1037,6 +1158,248 @@ mod tests {
         assert_eq!(flow.protocol, "TCP");
     }
 
+    /// `sample_traffic` carrying the peer columns the ingest resolver
+    /// stamps (peer.rs) before the row is handed to the audit queue.
+    fn with_peer(
+        mut traffic: PodTraffic,
+        kind: Option<&str>,
+        namespace: Option<&str>,
+        name: Option<&str>,
+    ) -> PodTraffic {
+        traffic.peer_kind = kind.map(str::to_string);
+        traffic.peer_namespace = namespace.map(str::to_string);
+        traffic.peer_name = name.map(str::to_string);
+        traffic
+    }
+
+    // #2072: the peer's identity was on the row and never forwarded, so
+    // the evaluator looked up pod ""/"" and no podSelector or
+    // namespaceSelector rule could match pod-to-pod traffic.
+
+    #[test]
+    fn build_flow_ingress_forwards_a_pod_peer_as_the_source() {
+        let traffic = with_peer(
+            sample_traffic(Some("INGRESS")),
+            Some("pod"),
+            Some("shop"),
+            Some("client-1"),
+        );
+        let flow = build_flow_for_traffic(&traffic).expect("INGRESS must produce a Flow");
+        assert_eq!(flow.src_pod_namespace, Some("shop"));
+        assert_eq!(flow.src_pod_name, Some("client-1"));
+        // The row's own pod stays the destination and the addresses are
+        // untouched: ipBlock rules still match on the peer IP.
+        assert_eq!(flow.dst_pod_namespace, Some("prod"));
+        assert_eq!(flow.dst_pod_name, Some("web"));
+        assert_eq!(flow.src_ip, Some("10.0.0.2"));
+        assert_eq!(flow.dst_ip, Some("10.0.0.1"));
+    }
+
+    #[test]
+    fn build_flow_egress_forwards_a_pod_peer_as_the_destination() {
+        let traffic = with_peer(
+            sample_traffic(Some("EGRESS")),
+            Some("pod"),
+            Some("data"),
+            Some("pooler-0"),
+        );
+        let flow = build_flow_for_traffic(&traffic).expect("EGRESS must produce a Flow");
+        assert_eq!(flow.dst_pod_namespace, Some("data"));
+        assert_eq!(flow.dst_pod_name, Some("pooler-0"));
+        assert_eq!(flow.src_pod_namespace, Some("prod"));
+        assert_eq!(flow.src_pod_name, Some("web"));
+        assert_eq!(flow.src_ip, Some("10.0.0.1"));
+        assert_eq!(flow.dst_ip, Some("10.0.0.2"));
+    }
+
+    #[test]
+    fn build_flow_serialises_the_peer_identity_under_the_evaluator_field_names() {
+        // The evaluator's matcher.Flow reads srcPodNamespace/srcPodName
+        // and dstPodNamespace/dstPodName; a renamed key decodes as an
+        // empty string there and the selector rules stop matching again.
+        let traffic = with_peer(
+            sample_traffic(Some("INGRESS")),
+            Some("pod"),
+            Some("shop"),
+            Some("client-1"),
+        );
+        let flow = build_flow_for_traffic(&traffic).expect("Flow");
+        let json = serde_json::to_value(&flow).expect("Flow serialises");
+        assert_eq!(json["srcPodNamespace"], "shop");
+        assert_eq!(json["srcPodName"], "client-1");
+        assert_eq!(json["dstPodNamespace"], "prod");
+        assert_eq!(json["dstPodName"], "web");
+        assert_eq!(json["srcIP"], "10.0.0.2");
+        assert_eq!(json["dstIP"], "10.0.0.1");
+    }
+
+    #[test]
+    fn build_flow_emits_the_body_the_evaluator_tests_decode() {
+        // Byte for byte the `brokerWireFlow` fixture in
+        // evaluator/pkg/server/server_test.go, which the evaluator's
+        // handler decodes and evaluates
+        // (TestHandleEvaluate_DecodesTheFlowTheBrokerSends). That twin
+        // ships with the evaluator change this one depends on. Change one
+        // and the other has to follow, or the two sides have stopped
+        // agreeing on the wire.
+        let traffic = with_peer(
+            sample_traffic(Some("INGRESS")),
+            Some("pod"),
+            Some("shop"),
+            Some("client-1"),
+        );
+        let flow = build_flow_for_traffic(&traffic).expect("Flow");
+        assert_eq!(
+            serde_json::to_string(&flow).expect("Flow serialises"),
+            concat!(
+                r#"{"srcPodNamespace":"shop","srcPodName":"client-1","#,
+                r#""dstPodNamespace":"prod","dstPodName":"web","#,
+                r#""srcIP":"10.0.0.2","dstIP":"10.0.0.1","dstPort":8080,"protocol":"TCP","#,
+                r#""timestamp":"1970-01-01T00:00:00+00:00","observedDirection":"Ingress"}"#,
+            )
+        );
+    }
+
+    #[test]
+    fn build_flow_tells_the_evaluator_which_side_the_row_was_observed_on() {
+        // matcher.Flow.ObservedDirection: with it the evaluator answers
+        // and counts that direction only, although both pods are named.
+        for (traffic_type, observed) in [("INGRESS", "Ingress"), ("EGRESS", "Egress")] {
+            let traffic = with_peer(
+                sample_traffic(Some(traffic_type)),
+                Some("pod"),
+                Some("shop"),
+                Some("client-1"),
+            );
+            let flow = build_flow_for_traffic(&traffic).expect("Flow");
+            let json = serde_json::to_value(&flow).expect("Flow serialises");
+            assert_eq!(json["observedDirection"], observed, "{traffic_type}");
+        }
+    }
+
+    /// The peer side of a flow: (namespace, name, ip).
+    fn peer_side<'a>(
+        flow: &Flow<'a>,
+        traffic_type: &str,
+    ) -> (Option<&'a str>, Option<&'a str>, Option<&'a str>) {
+        if traffic_type == "INGRESS" {
+            (flow.src_pod_namespace, flow.src_pod_name, flow.src_ip)
+        } else {
+            (flow.dst_pod_namespace, flow.dst_pod_name, flow.dst_ip)
+        }
+    }
+
+    #[test]
+    fn build_flow_forwards_no_identity_for_a_peer_that_is_not_a_pod() {
+        // "service": a ClusterIP, the backend pod is not on the row.
+        // "node": a host-network pod, which no podSelector selects.
+        // None: unresolved at ingest (external, or the peer's spec had
+        // not arrived). Anything else is a kind this code does not know.
+        // The name columns are set on every case so the test proves the
+        // kind decides, not their absence.
+        for kind in [
+            Some("service"),
+            Some("node"),
+            None,
+            Some("external"),
+            Some("Pod"),
+            Some(""),
+        ] {
+            for traffic_type in ["INGRESS", "EGRESS"] {
+                let traffic = with_peer(
+                    sample_traffic(Some(traffic_type)),
+                    kind,
+                    Some("kube-system"),
+                    Some("kube-dns"),
+                );
+                let flow = build_flow_for_traffic(&traffic).expect("Flow");
+                assert_eq!(
+                    peer_side(&flow, traffic_type),
+                    (None, None, Some("10.0.0.2")),
+                    "peer_kind={kind:?} on {traffic_type} must be forwarded by IP alone",
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn build_flow_needs_both_halves_of_the_peer_pod_name() {
+        // The evaluator keys its pod lookup on namespace/name and treats
+        // an empty half as unknown, so half an identity is none.
+        for (namespace, name) in [
+            (None, Some("client-1")),
+            (Some("shop"), None),
+            (Some(""), Some("client-1")),
+            (Some("shop"), Some("")),
+            (None, None),
+        ] {
+            for traffic_type in ["INGRESS", "EGRESS"] {
+                let traffic = with_peer(
+                    sample_traffic(Some(traffic_type)),
+                    Some("pod"),
+                    namespace,
+                    name,
+                );
+                let flow = build_flow_for_traffic(&traffic).expect("Flow");
+                assert_eq!(
+                    peer_side(&flow, traffic_type),
+                    (None, None, Some("10.0.0.2")),
+                    "peer {namespace:?}/{name:?} on {traffic_type}",
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn build_flow_leaves_an_absent_peer_identity_off_the_wire() {
+        // Absent, not "": the evaluator's Flow fields are omitempty and
+        // its pod lookup returns nil for an empty namespace or name.
+        let traffic = with_peer(sample_traffic(Some("INGRESS")), Some("service"), None, None);
+        let flow = build_flow_for_traffic(&traffic).expect("Flow");
+        let json = serde_json::to_value(&flow).expect("Flow serialises");
+        assert!(json.get("srcPodNamespace").is_none(), "{json}");
+        assert!(json.get("srcPodName").is_none(), "{json}");
+        assert_eq!(json["srcIP"], "10.0.0.2");
+    }
+
+    #[test]
+    fn observed_direction_follows_the_traffic_type() {
+        assert_eq!(
+            observed_direction(&sample_traffic(Some("INGRESS"))),
+            Some(Direction::Ingress)
+        );
+        assert_eq!(
+            observed_direction(&sample_traffic(Some(" egress\n"))),
+            Some(Direction::Egress)
+        );
+        assert_eq!(observed_direction(&sample_traffic(Some("UNKNOWN"))), None);
+        assert_eq!(observed_direction(&sample_traffic(None)), None);
+    }
+
+    #[test]
+    fn is_observed_direction_keeps_only_the_rows_own_direction() {
+        // With both ends of a flow named, the evaluator answers for the
+        // peer's policies as well. Those results are the peer's own row
+        // to report; kept here they would double every pod-to-pod
+        // verdict.
+        assert!(is_observed_direction("Ingress", Direction::Ingress));
+        assert!(is_observed_direction("Egress", Direction::Egress));
+        assert!(!is_observed_direction("Egress", Direction::Ingress));
+        assert!(!is_observed_direction("Ingress", Direction::Egress));
+    }
+
+    #[test]
+    fn is_observed_direction_is_case_sensitive() {
+        // The evaluator emits "Ingress" / "Egress" (matcher.Direction),
+        // the same strings /audit/verdicts?direction= filters on.
+        for bad in ["ingress", "INGRESS", "Ingress ", ""] {
+            assert!(
+                !is_observed_direction(bad, Direction::Ingress),
+                "direction {bad:?} must not persist",
+            );
+        }
+    }
+
     #[test]
     fn build_flow_is_case_insensitive_for_direction() {
         // The controller emits "INGRESS"/"EGRESS"; the evaluator's
@@ -1141,5 +1504,341 @@ mod tests {
             assert_eq!(b.available_permits(), 0);
             assert!(b.in_flight.clone().try_acquire_owned().is_err());
         });
+    }
+
+    // ---- ingest -> evaluator, against a real database -------------
+    //
+    // The build_flow tests above prove the peer columns are READ. They
+    // cannot prove the columns are FILLED when the audit worker gets
+    // the row, which depends on the ingest handler resolving the peer
+    // before it enqueues. These drive the real `/pod/traffic/batch`
+    // handler and the real dispatcher against a stand-in evaluator.
+
+    const TEST_MIGRATIONS: diesel_migrations::EmbeddedMigrations =
+        diesel_migrations::embed_migrations!("./db/migrations");
+
+    fn live_pool() -> DbPool {
+        use diesel::connection::SimpleConnection;
+        use diesel_migrations::MigrationHarness;
+        let url = std::env::var("KG_TEST_DATABASE_URL").expect("set KG_TEST_DATABASE_URL");
+        let pool = r2d2::Pool::builder()
+            .max_size(4)
+            .build(ConnectionManager::<PgConnection>::new(url))
+            .expect("connect");
+        let mut conn = pool.get().expect("connection");
+        conn.run_pending_migrations(TEST_MIGRATIONS)
+            .expect("apply the shipped migrations");
+        conn.batch_execute("TRUNCATE pod_traffic, pod_details, svc_details, audit_verdicts")
+            .expect("reset the tables this test uses");
+        pool
+    }
+
+    type SeenFlows = Arc<std::sync::Mutex<Vec<serde_json::Value>>>;
+
+    /// Which evaluator the stand-in plays.
+    #[derive(Clone, Copy, Debug)]
+    enum Evaluator {
+        /// Older than `observedDirection`: ignores it, and with both
+        /// pods named answers every flow in both directions.
+        IgnoresObservedDirection,
+        /// Current: answers the observed direction, and reports the
+        /// other one NotApplicable.
+        HonoursObservedDirection,
+    }
+
+    struct StandIn {
+        kind: Evaluator,
+        seen: SeenFlows,
+    }
+
+    /// A stand-in evaluator. Records every Flow posted to `/evaluate`
+    /// and answers with one policy per direction: `web-ingress` allows,
+    /// `web-egress` would deny.
+    async fn recording_evaluator(kind: Evaluator) -> (String, SeenFlows) {
+        use actix_web::{web, App, HttpResponse, HttpServer};
+        let seen: SeenFlows = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let state = web::Data::new(StandIn {
+            kind,
+            seen: seen.clone(),
+        });
+        let srv = HttpServer::new(move || {
+            App::new().app_data(state.clone()).route(
+                "/evaluate",
+                web::post().to(
+                    |stub: web::Data<StandIn>, flow: web::Json<serde_json::Value>| async move {
+                        let flow = flow.into_inner();
+                        let verdict = |direction: &str, verdict: &str| match stub.kind {
+                            Evaluator::HonoursObservedDirection
+                                if flow["observedDirection"] != direction =>
+                            {
+                                "NotApplicable".to_string()
+                            }
+                            _ => verdict.to_string(),
+                        };
+                        let body = serde_json::json!({"results": [
+                            {"policyNamespace": "prod", "policyName": "web-ingress",
+                             "policyUID": "uid-in", "direction": "Ingress",
+                             "verdict": verdict("Ingress", "Allow")},
+                            {"policyNamespace": "prod", "policyName": "web-egress",
+                             "policyUID": "uid-out", "direction": "Egress",
+                             "verdict": verdict("Egress", "WouldDeny"),
+                             "reason": "no egress rule matched both peer and port"},
+                        ]});
+                        stub.seen.lock().unwrap().push(flow);
+                        HttpResponse::Ok().json(body)
+                    },
+                ),
+            )
+        })
+        .workers(1)
+        .bind("127.0.0.1:0")
+        .expect("bind the stand-in evaluator");
+        let addr = srv.addrs()[0];
+        actix_web::rt::spawn(srv.run());
+        (format!("http://{addr}"), seen)
+    }
+
+    fn live_client(base_url: String, pool: DbPool) -> AuditClient {
+        AuditClient {
+            enabled: true,
+            base_url,
+            http: reqwest::Client::new(),
+            in_flight: std::sync::Arc::new(tokio::sync::Semaphore::new(4)),
+            tx: None,
+            dropped: Arc::new(AtomicU64::new(0)),
+        }
+        .start(pool)
+    }
+
+    fn seed_pod(pool: &DbPool, name: &str, namespace: &str, ip: &str, host_network: bool) {
+        let now = Utc::now().naive_utc();
+        diesel::insert_into(schema::pod_details::table)
+            .values(&crate::PodDetail {
+                pod_name: name.to_string(),
+                pod_ip: ip.to_string(),
+                pod_namespace: Some(namespace.to_string()),
+                time_stamp: now,
+                node_name: "node-a".to_string(),
+                is_dead: false,
+                host_network: Some(host_network),
+                // Known and earlier than the flow: the resolver's
+                // start-time guard refuses anything else.
+                started_at: Some(now - chrono::Duration::hours(1)),
+                ..Default::default()
+            })
+            .execute(&mut pool.get().expect("connection"))
+            .expect("seed pod_details");
+    }
+
+    /// One row as the controller posts it: `web` in `prod` at 10.0.0.1.
+    fn posted_row(uuid: &str, traffic_type: &str, peer_ip: &str) -> serde_json::Value {
+        let (pod_port, peer_port) = if traffic_type == "INGRESS" {
+            ("8080", "0")
+        } else {
+            ("0", "5432")
+        };
+        serde_json::json!({
+            "uuid": uuid, "pod_name": "web", "pod_namespace": "prod", "pod_ip": "10.0.0.1",
+            "pod_port": pod_port, "ip_protocol": "TCP", "traffic_type": traffic_type,
+            "traffic_in_out_ip": peer_ip, "traffic_in_out_port": peer_port,
+            "decision": "ALLOW", "time_stamp": Utc::now().naive_utc(),
+        })
+    }
+
+    async fn post_batch(pool: &DbPool, audit: &AuditClient, rows: serde_json::Value) {
+        use actix_web::{test, web, App};
+        let app = test::init_service(
+            App::new()
+                .app_data(web::Data::new(pool.clone()))
+                .app_data(web::Data::new(audit.clone()))
+                .service(crate::add_pods_batch),
+        )
+        .await;
+        let resp = test::call_service(
+            &app,
+            test::TestRequest::post()
+                .uri("/pod/traffic/batch")
+                .set_json(rows)
+                .to_request(),
+        )
+        .await;
+        assert!(
+            resp.status().is_success(),
+            "ingest failed: {}",
+            resp.status()
+        );
+    }
+
+    /// Poll until `ready` holds; the audit path is asynchronous by design.
+    async fn eventually(what: &str, mut ready: impl FnMut() -> bool) {
+        for _ in 0..200 {
+            if ready() {
+                return;
+            }
+            actix_web::rt::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!("timed out waiting for {what}");
+    }
+
+    fn flow_with<'a>(seen: &'a [serde_json::Value], key: &str, ip: &str) -> &'a serde_json::Value {
+        seen.iter()
+            .find(|f| f[key] == ip)
+            .unwrap_or_else(|| panic!("no flow with {key}={ip} reached the evaluator: {seen:?}"))
+    }
+
+    /// Ingest five rows through the real handler and dispatcher and
+    /// check what reaches the evaluator and what is stored. The same
+    /// whichever evaluator answers.
+    async fn ingest_names_pod_peers_and_stores_one_verdict_per_row(kind: Evaluator) {
+        let pool = live_pool();
+        seed_pod(&pool, "client-1", "shop", "10.0.0.2", false);
+        seed_pod(&pool, "pooler-0", "data", "10.0.0.3", false);
+        seed_pod(&pool, "node-exporter-x", "monitoring", "10.0.9.9", true);
+        diesel::insert_into(schema::svc_details::table)
+            .values(&crate::SvcDetail {
+                svc_ip: "10.96.0.10".to_string(),
+                svc_name: Some("pooler".to_string()),
+                svc_namespace: Some("data".to_string()),
+                service_spec: None,
+                time_stamp: Utc::now().naive_utc(),
+            })
+            .execute(&mut pool.get().expect("connection"))
+            .expect("seed svc_details");
+
+        let (url, seen) = recording_evaluator(kind).await;
+        let audit = live_client(url, pool.clone());
+        post_batch(
+            &pool,
+            &audit,
+            serde_json::json!([
+                posted_row("u-in-pod", "INGRESS", "10.0.0.2"),
+                posted_row("u-out-pod", "EGRESS", "10.0.0.3"),
+                posted_row("u-out-svc", "EGRESS", "10.96.0.10"),
+                posted_row("u-in-node", "INGRESS", "10.0.9.9"),
+                posted_row("u-in-ext", "INGRESS", "203.0.113.7"),
+            ]),
+        )
+        .await;
+        eventually("five flows at the evaluator", || {
+            seen.lock().unwrap().len() == 5
+        })
+        .await;
+        let seen = seen.lock().unwrap().clone();
+
+        // A pod peer is named on the peer side of the flow.
+        let from_pod = flow_with(&seen, "srcIP", "10.0.0.2");
+        assert_eq!(from_pod["srcPodNamespace"], "shop");
+        assert_eq!(from_pod["srcPodName"], "client-1");
+        assert_eq!(from_pod["dstPodName"], "web");
+        let to_pod = flow_with(&seen, "dstIP", "10.0.0.3");
+        assert_eq!(to_pod["dstPodNamespace"], "data");
+        assert_eq!(to_pod["dstPodName"], "pooler-0");
+        assert_eq!(to_pod["srcPodName"], "web");
+
+        // A Service ClusterIP, a host-network pod and an address nothing
+        // claims are forwarded by IP alone.
+        let to_svc = flow_with(&seen, "dstIP", "10.96.0.10");
+        assert!(to_svc.get("dstPodName").is_none(), "{to_svc}");
+        assert!(to_svc.get("dstPodNamespace").is_none(), "{to_svc}");
+        for ip in ["10.0.9.9", "203.0.113.7"] {
+            let flow = flow_with(&seen, "srcIP", ip);
+            assert!(flow.get("srcPodName").is_none(), "{flow}");
+            assert!(flow.get("srcPodNamespace").is_none(), "{flow}");
+        }
+
+        // Every flow says which side it was captured on.
+        assert_eq!(from_pod["observedDirection"], "Ingress");
+        assert_eq!(to_pod["observedDirection"], "Egress");
+        assert_eq!(to_svc["observedDirection"], "Egress");
+
+        // One verdict per row, in the direction the row was observed,
+        // whether or not the evaluator answered in the other one too.
+        use schema::audit_verdicts::dsl as av;
+        let count = || -> i64 {
+            av::audit_verdicts
+                .count()
+                .get_result(&mut pool.get().expect("connection"))
+                .expect("count audit_verdicts")
+        };
+        eventually("the verdicts to be persisted", || count() >= 5).await;
+        actix_web::rt::time::sleep(Duration::from_millis(200)).await;
+        let rows: Vec<crate::AuditVerdict> = av::audit_verdicts
+            .order(av::id.asc())
+            .load(&mut pool.get().expect("connection"))
+            .expect("load audit_verdicts");
+        assert_eq!(rows.len(), 5, "{kind:?}: {rows:?}");
+        let ingress: Vec<_> = rows.iter().filter(|r| r.direction == "Ingress").collect();
+        let egress: Vec<_> = rows.iter().filter(|r| r.direction == "Egress").collect();
+        assert_eq!((ingress.len(), egress.len()), (3, 2), "{rows:?}");
+        assert!(ingress.iter().all(|r| r.dst_pod.as_deref() == Some("web")));
+        assert!(egress.iter().all(|r| r.src_pod.as_deref() == Some("web")));
+        // The stored verdict names the peer too, where there is one.
+        assert!(ingress.iter().any(|r| {
+            r.src_namespace.as_deref() == Some("shop") && r.src_pod.as_deref() == Some("client-1")
+        }));
+        assert!(egress.iter().any(|r| {
+            r.dst_namespace.as_deref() == Some("data") && r.dst_pod.as_deref() == Some("pooler-0")
+        }));
+    }
+
+    #[actix_web::test]
+    #[ignore = "requires a live postgres (set KG_TEST_DATABASE_URL)"]
+    async fn live_database_ingest_forwards_the_peer_pod_identity_to_the_evaluator() {
+        ingest_names_pod_peers_and_stores_one_verdict_per_row(Evaluator::HonoursObservedDirection)
+            .await;
+    }
+
+    /// Version skew: an evaluator that predates `observedDirection`
+    /// answers for both pods of every flow. The broker stores the row's
+    /// own direction all the same, so the upgrade order cannot double
+    /// the verdict table.
+    #[actix_web::test]
+    #[ignore = "requires a live postgres (set KG_TEST_DATABASE_URL)"]
+    async fn live_database_an_older_evaluator_cannot_duplicate_verdicts() {
+        ingest_names_pod_peers_and_stores_one_verdict_per_row(Evaluator::IgnoresObservedDirection)
+            .await;
+    }
+
+    /// The window this fix does not close. A flow that reaches the
+    /// broker before its peer's `/pod/spec` is evaluated by IP alone,
+    /// and the late-resolve pass that names the peer afterwards rewrites
+    /// the row without handing it back to the evaluator.
+    #[actix_web::test]
+    #[ignore = "requires a live postgres (set KG_TEST_DATABASE_URL)"]
+    async fn live_database_a_late_resolved_peer_is_not_evaluated_again() {
+        let pool = live_pool();
+        let (url, seen) = recording_evaluator(Evaluator::HonoursObservedDirection).await;
+        let audit = live_client(url, pool.clone());
+        post_batch(
+            &pool,
+            &audit,
+            serde_json::json!([posted_row("u-early", "INGRESS", "10.0.0.2")]),
+        )
+        .await;
+        eventually("the flow at the evaluator", || {
+            seen.lock().unwrap().len() == 1
+        })
+        .await;
+        assert!(
+            seen.lock().unwrap()[0].get("srcPodName").is_none(),
+            "the peer was not known at ingest"
+        );
+
+        // The peer's spec arrives; the late-resolve pass stamps the row.
+        seed_pod(&pool, "client-1", "shop", "10.0.0.2", false);
+        let (_, resolved) = crate::peer::run_pass(
+            &mut pool.get().expect("connection"),
+            Duration::from_secs(600),
+        )
+        .expect("late-resolve pass");
+        assert_eq!(resolved, 1);
+
+        actix_web::rt::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(
+            seen.lock().unwrap().len(),
+            1,
+            "a late-resolved row is not re-evaluated; if that changes, the earlier \
+             verdict has to be replaced, not added to"
+        );
     }
 }
