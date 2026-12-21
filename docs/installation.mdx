@@ -366,6 +366,38 @@ Gemini's asymmetry is deliberate — the key is `GOOGLE_API_KEY` while the base 
 
 Errors are diagnostic rather than silent. A malformed or scheme-less base URL fails before any request is sent, naming the variable. A `404` or `405` from an OpenAI-compatible, Copilot, or Gemini gateway names the exact URL that was called and the variable to fix. A whitespace-only value counts as unset, consistently with the API keys.
 
+### Limit the Models a Request Can Name
+
+A request to the LLM Bridge's chat route can carry a `model`, which is passed to the provider with your API key. The UI never sends one, but another caller can, and by default the LLM Bridge passes on any id it is given, within its character rule for model ids. To restrict it, list the ids a request may name:
+
+```yaml
+ai:
+  enabled: true
+  provider: openai
+  secret: kguardian-litellm
+  model: my-team/llama-3.3-70b
+  allowedModels:
+    - my-team/llama-3.3-70b
+    - gpt-4o-mini
+```
+
+<Warning>
+This needs an LLM Bridge image newer than `llm-bridge` v1.13.2. That release and anything older ignores the list and keeps passing every model through. The chart checks `llmBridge.image.tag` and refuses to render a list with a version at or below v1.13.2. It cannot check an image pinned by digest (`llmBridge.image.sha`) or a tag that is not a version, such as `latest` or a branch build: those render, the install notes say the image was not checked, and the log line below is the only confirmation.
+</Warning>
+
+A request naming any other model gets a `400`. Ids match exactly and case-sensitively. A request that names no model gets the default (`ai.model`, or the provider's built-in) and is not checked, so the list cannot break the UI; to hold every caller to the default, list just that id.
+
+The LLM Bridge prints the list it enforces at startup. This is the check that the list is in force:
+
+```bash
+kubectl -n kguardian logs deployment/kguardian-llm-bridge | grep 'Models a request may name'
+# [info] Models a request may name: my-team/llama-3.3-70b, gpt-4o-mini
+```
+
+The line is logged once, at startup, at `info` level. If it is missing, the log may no longer reach back to startup, `LOG_LEVEL` may be set above `info`, or the image predates the list and passes every model through. A fresh pod settles which: `kubectl -n kguardian rollout restart deployment/kguardian-llm-bridge`, then read the log again.
+
+Each entry must be a string the LLM Bridge accepts as a model id: at most 200 characters of letters, digits and `. _ : / @ + -`, with no `..`. The chart refuses to render anything else (a number, a null, an id with a space or another character in it) rather than write out an entry no request can name. It also refuses a list alongside an `ALLOWED_MODELS` entry in `llmBridge.env`, which would replace it.
+
 ### Serve the MCP Endpoint
 
 The LLM Bridge can serve its 23 tools to external MCP clients at `POST /mcp` on its existing port, so Claude Code or another MCP client can query your cluster's observed telemetry and generate policies from it. It is off by default:
@@ -383,6 +415,59 @@ ai:
 The chart refuses to render an unauthenticated endpoint unless you set `ai.mcp.auth.allowUnauthenticated=true` deliberately, because the endpoint serves cluster telemetry to anything that can reach the ClusterIP Service. `ai.mcp.rateLimitPerMin` moves the per-replica ceiling from its default of 300.
 
 The full client-side walkthrough — port-forward, `claude mcp add`, `.mcp.json`, and what the tools answer — is in [Connect an MCP Client](/guides/mcp-endpoint).
+
+### Require a Token on the Chat Route
+
+The assistant's chat route, `POST /api/chat/stream` on the LLM Bridge, takes no credentials by default. Anything that can reach the `kguardian-llm-bridge` Service can spend your provider API key and read cluster telemetry back through the tools. The UI does not depend on the route being open: the browser calls the UI's own origin, and the UI server proxies the request to the LLM Bridge.
+
+<Warning>
+This needs LLM Bridge and UI images newer than `llm-bridge` v1.13.2 and `frontend` v1.21.1. Those two releases and anything older ignore the token: an older LLM Bridge leaves the route open whatever you set here, and an older UI sends no token, so the assistant gets `401`s. The chart checks `llmBridge.image.tag` and `frontend.image.tag` and refuses to render the token with either at or below those versions. It cannot check an image pinned by digest (`image.sha`) or a tag that is not a version, such as `latest` or a branch build: those render, the install notes say the image was not checked, and the log line below is the only confirmation.
+</Warning>
+
+To require a token, create a Secret and name it:
+
+```bash
+kubectl create secret generic kguardian-chat-token \
+  --namespace kguardian \
+  --from-literal=token="$(openssl rand -hex 32)"
+```
+
+```yaml
+ai:
+  enabled: true
+  chat:
+    auth:
+      existingSecret: kguardian-chat-token
+      secretKey: token
+```
+
+The chart mounts the token as `CHAT_AUTH_TOKEN` on both workloads. The LLM Bridge then answers `401` to any chat request without `Authorization: Bearer <token>`. The UI server adds that header to the chat requests it proxies, after dropping whatever `Authorization` header the browser sent, so the token never reaches a browser. `/health` stays open for the probes.
+
+The LLM Bridge states which way it is running at startup. This is the check that the route really takes the token:
+
+```bash
+kubectl -n kguardian logs deployment/kguardian-llm-bridge | grep 'Chat endpoint'
+# [info] Chat endpoint: /api/chat/stream (auth: bearer token required)
+```
+
+The line is logged once, at startup, at `info` level. If it is missing, the log may no longer reach back to startup, `LOG_LEVEL` may be set above `info`, or the image predates the token and the route is open. A fresh pod settles which: `kubectl -n kguardian rollout restart deployment/kguardian-llm-bridge`, then read the log again.
+
+A bad Secret keeps new pods from starting; it does not open the route:
+
+| Secret | What happens to new pods |
+|---|---|
+| Missing, or without the key | Pods of both Deployments fail to start |
+| Key present, value empty | The LLM Bridge pod exits at startup: the chart sets `CHAT_AUTH_REQUIRED=true` on it |
+| Value with a space, an inner line break or a non-ASCII character, or over 1024 characters | Pods of both exit at startup, naming `CHAT_AUTH_TOKEN`. The token must be printable ASCII with no spaces, at most 1024 characters |
+
+That is about new pods only. A Deployment replaces the previous revision's pods as new ones become ready, and the ones still running keep serving with the settings they started with. So when you first enable the token with a bad Secret, the route stays as it was, open, until the Secret is fixed, and `kubectl -n kguardian rollout status deployment/kguardian-llm-bridge` shows the rollout waiting.
+
+Do not also set `CHAT_AUTH_TOKEN` or `CHAT_AUTH_REQUIRED` through `llmBridge.env`. That entry would override the chart's on the LLM Bridge alone, so the chart refuses to render.
+
+Two things the token does not do:
+
+- It is not the MCP token. `ai.mcp.auth` covers `/mcp` only, and each route checks only its own token. Set both if you serve both.
+- It does not gate the UI. The UI can still use the assistant, so anything that can reach the UI can too: put SSO in front of it (below), or restrict the frontend Service with a NetworkPolicy.
 
 ### Gate the UI Behind SSO
 
