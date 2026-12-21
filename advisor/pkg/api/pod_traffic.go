@@ -65,6 +65,15 @@ type PodDetail struct {
 	NodeName     string `yaml:"node_name,omitempty" json:"node_name,omitempty"`
 	WorkloadName string `yaml:"workload_name,omitempty" json:"workload_name,omitempty"`
 	IsDead       bool   `yaml:"is_dead,omitempty" json:"is_dead,omitempty"`
+	// WorkloadKind is the kind of the top-level controller that owns the pod
+	// (Deployment, StatefulSet, DaemonSet, CronJob, ...), beside WorkloadName.
+	// Empty for a bare pod or a row written by an older controller.
+	WorkloadKind string `yaml:"workload_kind,omitempty" json:"workload_kind,omitempty"`
+	// WorkloadSelectorLabels is the owning workload's spec.selector.matchLabels,
+	// which the controller stores for Deployment, StatefulSet and DaemonSet
+	// pods. Nil for any other pod, and for a stored value that is not a
+	// non-empty map of strings (see SelectorLabels).
+	WorkloadSelectorLabels SelectorLabels `yaml:"workload_selector_labels,omitempty" json:"workload_selector_labels,omitempty"`
 	// HostNetwork mirrors pod_details.host_network: true when the pod runs
 	// with spec.hostNetwork (its IP is the node IP), false for a normal
 	// pod-network pod, nil when the broker does not know (row written by an
@@ -80,6 +89,34 @@ type PodDetail struct {
 	// older broker or a manifest without status.startTime); an unknown start
 	// is never excluded by the start-time guard.
 	StartedAt string `yaml:"started_at,omitempty" json:"started_at,omitempty"`
+}
+
+// SelectorLabels is pod_details.workload_selector_labels as the broker serves
+// it.
+type SelectorLabels map[string]string
+
+// UnmarshalJSON accepts a non-empty JSON object whose values are all strings
+// and reads anything else (null, an array, an object with a non-string
+// value) as no selector. The column is free-form JSON on the broker, so one
+// malformed record must not fail the decode of the whole /pod/info listing;
+// and a selector is used whole or not at all, because dropping the entries
+// that do not parse would leave one that matches more pods.
+func (l *SelectorLabels) UnmarshalJSON(b []byte) error {
+	*l = nil
+	var raw map[string]interface{}
+	if err := json.Unmarshal(b, &raw); err != nil || len(raw) == 0 {
+		return nil
+	}
+	labels := make(SelectorLabels, len(raw))
+	for k, v := range raw {
+		s, ok := v.(string)
+		if !ok {
+			return nil
+		}
+		labels[k] = s
+	}
+	*l = labels
+	return nil
 }
 
 type SvcDetail struct {

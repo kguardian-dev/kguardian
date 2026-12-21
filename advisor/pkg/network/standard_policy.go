@@ -18,6 +18,9 @@ import (
 // StandardPolicyGenerator generates standard Kubernetes NetworkPolicy resources
 type StandardPolicyGenerator struct {
 	data BrokerData
+	// selectorNotes: say in the comments how the target's and each pod
+	// peer's selector was chosen (selector_labels.go).
+	selectorNotes bool
 }
 
 // NewStandardPolicyGenerator creates a new generator for standard NetworkPolicy
@@ -31,6 +34,8 @@ func (g *StandardPolicyGenerator) setBrokerData(d BrokerData) {
 		g.data = d
 	}
 }
+
+func (g *StandardPolicyGenerator) setSelectorNotes(on bool) { g.selectorNotes = on }
 
 // broker returns the injected BrokerData, falling back to the default so a
 // zero-value generator never nil-panics.
@@ -70,6 +75,17 @@ func (g *StandardPolicyGenerator) GenerateWithComments(podName string, podTraffi
 		log.Warn().Msgf("Pod %s/%s runs with hostNetwork: true; a NetworkPolicy podSelector cannot select it", podDetail.Namespace, podDetail.Name)
 		comments.addHeader(hostNetworkTargetWarning(podDetail, "NetworkPolicy", "podSelector")...)
 	}
+	target := selectorFor(podDetail)
+	if !target.FromWorkload {
+		if len(target.Labels) == 0 {
+			log.Warn().Msgf("Pod %s/%s has no labels and no usable workload selector; the podSelector is empty and selects every pod in the namespace", podDetail.Namespace, podDetail.Name)
+		} else {
+			log.Warn().Msgf("Pod %s/%s has no usable workload selector; the podSelector is built from its own labels and stops matching when one of them changes", podDetail.Namespace, podDetail.Name)
+		}
+	}
+	if g.selectorNotes {
+		comments.addHeader(targetSelectorComments(podDetail, target)...)
+	}
 
 	if len(podTraffic) == 0 {
 		// If there's no traffic, generate a default-deny policy
@@ -90,7 +106,7 @@ func (g *StandardPolicyGenerator) GenerateWithComments(podName string, podTraffi
 		),
 		Spec: networkingv1.NetworkPolicySpec{
 			PodSelector: metav1.LabelSelector{
-				MatchLabels: podDetail.Pod.Labels, // Use actual pod labels
+				MatchLabels: target.Labels,
 			},
 			PolicyTypes: []networkingv1.PolicyType{},
 		},
@@ -128,7 +144,7 @@ func (g *StandardPolicyGenerator) generateDefaultDenyPolicy(podDetail *api.PodDe
 		),
 		Spec: networkingv1.NetworkPolicySpec{
 			PodSelector: metav1.LabelSelector{
-				MatchLabels: podDetail.Pod.Labels,
+				MatchLabels: selectorFor(podDetail).Labels,
 			},
 			// An empty PolicyTypes slice makes it default-deny for both ingress and egress
 			PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress, networkingv1.PolicyTypeEgress},
@@ -323,9 +339,10 @@ func (g *StandardPolicyGenerator) createNetworkPolicyPeers(peerIP string) ([]net
 //
 // The second return value is a YAML comment to render above the rule, or ""
 // — it is set for host-network peers, which are rendered as ipBlocks of node
-// IPs because no podSelector can match them, and for unattributed peers
-// (pinned by IP because no pod can be proven to have held it at flow time;
-// `at` is the newest row time_stamp, quoted verbatim).
+// IPs because no podSelector can match them, for unattributed peers (pinned
+// by IP because no pod can be proven to have held it at flow time; `at` is
+// the newest row time_stamp, quoted verbatim), and, with selector notes on,
+// for a pod peer selected by its own labels (selector_labels.go).
 func (g *StandardPolicyGenerator) peersForResolved(peer resolvedPeer, at string) ([]networkingv1.NetworkPolicyPeer, string) {
 	peerIP := peer.IP
 	log.Debug().Msgf("Creating network policy peer for IP: %s", peerIP)
@@ -398,21 +415,26 @@ func (g *StandardPolicyGenerator) peersForResolved(peer resolvedPeer, at string)
 			log.Debug().Msgf("Peer %s is host-network pod %s/%s; using IPBlock", peerIP, podSpec.Namespace, podSpec.Name)
 			return ipBlock(hostNetworkPeerComment(podSpec, peerIP, "podSelector"))
 		}
-		// Validate pod has labels before using it
-		if len(podSpec.Pod.Labels) > 0 {
-			log.Debug().Msgf("Found pod %s/%s with labels %v for IP %s",
-				podSpec.Namespace, podSpec.Name, podSpec.Pod.Labels, peerIP)
+		// The workload's stored selector, else the pod's own labels; a pod
+		// with neither falls through to the IPBlock.
+		if sel := selectorFor(podSpec); len(sel.Labels) > 0 {
+			log.Debug().Msgf("Found pod %s/%s with selector labels %v for IP %s",
+				podSpec.Namespace, podSpec.Name, sel.Labels, peerIP)
 
+			comment := ""
+			if g.selectorNotes {
+				comment = peerSelectorComment(podSpec, sel)
+			}
 			return one(&networkingv1.NetworkPolicyPeer{
 				PodSelector: &metav1.LabelSelector{
-					MatchLabels: podSpec.Pod.Labels,
+					MatchLabels: sel.Labels,
 				},
 				NamespaceSelector: &metav1.LabelSelector{
 					MatchLabels: map[string]string{
 						"kubernetes.io/metadata.name": podSpec.Namespace,
 					},
 				},
-			}, "")
+			}, comment)
 		}
 		log.Debug().Msgf("Pod %s/%s found for IP %s but has no labels, falling back to IPBlock",
 			podSpec.Namespace, podSpec.Name, peerIP)

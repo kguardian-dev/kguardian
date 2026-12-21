@@ -97,6 +97,8 @@ spec:
           port: 53
 ```
 
+The generated file starts with a comment block saying which pods the policy selects, left out above. Read it first: [Which Pods a Policy Selects](#which-pods-a-policy-selects).
+
 ---
 
 ## Batch Generation
@@ -181,7 +183,7 @@ spec:
               protocol: UDP
 ```
 
-Each peer gets a single endpoint selector built from that peer's labels: the Service's selector when the IP resolves to a Service (as with kube-dns above), the pod's labels otherwise. `toCIDR`/`fromCIDR` entries appear only for IPs that can't be resolved to a pod or Service. Label keys in the generated YAML carry Cilium's `k8s:` source prefix.
+Each peer gets a single endpoint selector: the Service's selector when the IP resolves to a Service (as with kube-dns above), otherwise the selector of the pod's workload when the Controller stored one, otherwise the pod's own labels (see [Which Pods a Policy Selects](#which-pods-a-policy-selects)). `toCIDR`/`fromCIDR` entries appear only for IPs that can't be resolved to a pod or Service. Label keys in the generated YAML carry Cilium's `k8s:` source prefix.
 
 Peers that resolve to a host-network pod are rendered as `toEntities`/`fromEntities: [host, remote-node]` rather than an endpoint selector — see [Host-network peers and targets](#host-network-peers-and-targets).
 
@@ -284,7 +286,7 @@ Applying directly from the CLI is not implemented. Passing `--dry-run=false` cur
 ### Recommended Workflow
 
 1. **Generate** policies in dry-run mode
-2. **Review** the generated YAML files
+2. **Review** the generated YAML files, starting with the comment block at the top of each and any `# WARNING:` line
 3. **Test** in a staging environment
 4. **Apply** with kubectl after validation:
 
@@ -331,10 +333,48 @@ kubectl kguardian gen netpol my-app -n prod --output-dir="" | kubectl apply -f -
 
 Every generated policy includes:
 
-1. **podSelector**: Identifies which pods this policy applies to
+1. **podSelector**: Identifies which pods this policy applies to (see [Which Pods a Policy Selects](#which-pods-a-policy-selects))
 2. **policyTypes**: Declares whether it has Ingress, Egress, or both
 3. **ingress**: List of allowed incoming connections
 4. **egress**: List of allowed outgoing connections
+
+### Which Pods a Policy Selects
+
+A policy is generated from one pod's traffic. Which pods it selects depends on what the Controller knows about that pod's owner. The comment block at the top of the generated YAML says which of the two cases below applies. Read it before you apply anything.
+
+**The pod belongs to a Deployment, StatefulSet or DaemonSet.** The Controller stores that workload's `spec.selector`, and the policy uses it when the pod's own labels contain it. The selector is the same across rollouts, so the policy keeps matching. It also means the policy applies to every pod carrying those labels, although its rules come from the one pod you generated it from:
+
+```yaml
+# shop/db-0 is selected by the selector of its workload StatefulSet/db, so this policy applies to every pod carrying those labels.
+# Its rules come from the traffic observed on this one pod. Generate and apply the other pods' policies with it:
+# traffic that only another of those pods makes is denied until that pod's policy allows it.
+```
+
+NetworkPolicies add up, so applying the policies of `db-0`, `db-1` and `db-2` together allows what any of the three was seen doing. Applying only `db-0`'s restricts all three to what `db-0` did.
+
+**Any other pod.** The Controller stores no selector for Jobs and CronJobs, Argo Rollouts, ReplicationControllers and pods owned by an operator's own resource. Such a pod is selected by all of its own labels, unchanged:
+
+```yaml
+# WARNING: shop/checkout-6c9f5d7b8f-m4n7q has no usable workload selector, so this policy selects it by all of its own labels
+# and stops matching when any of them changes. These change with every rollout, run or pod: rollouts-pod-template-hash.
+# Edit the selector down to labels that are stable and select only this workload before applying.
+```
+
+kguardian names the labels it knows to be per pod, per run or per revision (`pod-template-hash`, `rollouts-pod-template-hash`, `controller-revision-hash`, `pod-template-generation`, `statefulset.kubernetes.io/pod-name`, `apps.kubernetes.io/pod-index`, `controller-uid`, `batch.kubernetes.io/controller-uid`, `job-name`, `batch.kubernetes.io/job-name`, `batch.kubernetes.io/job-completion-index`). It does not remove them, and the list is not complete: a version label, a chart label or an operator's role label (`cnpg.io/instanceRole`) changes too. Removing labels is your decision, because the ones that remain may be shared with other workloads. A Job and a Deployment from one chart often carry the same `app.kubernetes.io/name`, and a NetworkPolicy isolates every pod its `podSelector` matches.
+
+Applied as generated, a policy with this warning protects the pod you generated it from and stops matching once one of those labels changes, with nothing reporting that.
+
+The same warning appears when the stored selector cannot be used: it names one of the labels above, or the pod's own labels do not contain it.
+
+A pod with no labels at all has nothing to select it by. The CLI then writes an empty `podSelector`, which selects every pod in the namespace, under a `# WARNING:` saying so. Do not apply that file.
+
+**Peers.** A peer that resolves to a pod follows the same rule. With a stored selector the rule allows every pod carrying those labels and has no comment. Selected by its own labels, the peer gets a comment above its rule, and that comment is a warning when the labels include one of the keys listed above:
+
+```yaml
+  # WARNING: peer shop/checkout-6c9f5d7b8f-m4n7q has no usable workload selector and is selected by all of its own labels. These change with every rollout, run or pod: rollouts-pod-template-hash; the rule then stops matching and this traffic is denied
+```
+
+This is the case that breaks things rather than leaving them open. After the peer's next rollout the rule matches nothing, and traffic you observed and meant to allow is dropped.
 
 ### How Peers are Identified
 

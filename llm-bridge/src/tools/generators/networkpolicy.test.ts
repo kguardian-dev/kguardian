@@ -1,6 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { generateNetworkPolicy, generateCiliumPolicy, parsePort, policyToYAML, servicePortFor, type PeerResolver, type PodInfo } from "./networkpolicy.js";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  generateNetworkPolicy, generateCiliumPolicy, generateNetworkPolicyWithComments, generateCiliumPolicyWithComments, makePeerResolver,
+  parsePort, podIdentity, policyToYAML, revisionKeysIn, servicePortFor, usableWorkloadSelector, REVISION_LABEL_KEYS,
+  type PeerResolver, type PodInfo,
+} from "./networkpolicy.js";
 
 // Peer CIDR behavior, exercised through the public generators because peerCIDR
 // is module-private. This file guards llm-bridge's OWN copy of the address
@@ -151,4 +158,104 @@ test("policyToYAML — quotes YAML 1.1 boolean/null words, keeps real booleans",
   for (const w of ["on", "Yes", "n", "OFF", "~", "null"]) assert.ok(y.includes(`- "${w}"`), y);
   assert.ok(y.includes("- 8080-tcp"), y);
   assert.ok(y.includes("flag: true"), y);
+});
+
+// ---- Selector labels (issue #1494) -------------------------------------------
+
+test("REVISION_LABEL_KEYS is the list the shared fixture pins", () => {
+  const fixture = JSON.parse(fs.readFileSync(path.resolve(
+    path.dirname(fileURLToPath(import.meta.url)),
+    "../../../../test/fixtures/generators/networkpolicy/selector_labels.json",
+  ), "utf8")) as { revision_label_keys: string[] };
+  assert.deepEqual([...REVISION_LABEL_KEYS].sort(), fixture.revision_label_keys);
+  assert.deepEqual(revisionKeysIn({ "job-name": "j", app: "x", "controller-uid": "u" }), ["controller-uid", "job-name"]);
+});
+
+test("usableWorkloadSelector — a map of strings, no per-revision key, carried by the pod, used whole", () => {
+  const own = { app: "web", tier: "edge", "pod-template-hash": "abc" };
+  const stored = { app: "web", tier: "edge" };
+  assert.equal(usableWorkloadSelector(stored, own), stored);
+  for (const bad of [
+    undefined, null, {}, [], ["app"], "app=web", 7, true,
+    // Never used in part: the entries that parse would select more pods.
+    { app: "web", replicas: 3 }, { app: "web", x: null }, { app: { name: "web" } },
+    // A ReplicaSet's own selector is no more stable than the pod's labels.
+    { app: "web", "pod-template-hash": "abc" }, { "pod-template-hash": "abc" },
+    // It does not select this pod, whatever the record says.
+    { app: "web-debug" }, { app: "web", track: "stable" },
+  ]) {
+    assert.equal(usableWorkloadSelector(bad, own), null, JSON.stringify(bad));
+  }
+  // No labels on the record: nothing to check the selector against.
+  for (const none of [undefined, null, {}]) assert.equal(usableWorkloadSelector(stored, none), null);
+});
+
+const labelled = { app: "web", tier: "edge", "pod-template-hash": "abc" };
+const targetWith = (over: Partial<PodInfo>): PodInfo => ({ name: "web-abc-1", namespace: "prod", ip: "10.0.0.1", labels: labelled, ...over });
+
+test("target: a usable stored selector is the selector; otherwise the pod's labels, untouched", async () => {
+  for (const generate of [generateNetworkPolicy, generateCiliumPolicy]) {
+    const selectorOf = async (pod: PodInfo): Promise<unknown> => {
+      const spec = (await generate(pod, [], noResolve) as { spec: { podSelector?: { matchLabels: unknown }; endpointSelector?: { matchLabels: unknown } } }).spec;
+      return (spec.podSelector ?? spec.endpointSelector)?.matchLabels;
+    };
+    const prefix = generate === generateCiliumPolicy ? "k8s:" : "";
+    const expected = (labels: Record<string, string>) => Object.fromEntries(Object.entries(labels).map(([k, v]) => [prefix + k, v]));
+
+    assert.deepEqual(await selectorOf(targetWith({ workloadSelectorLabels: { app: "web" } })), expected({ app: "web" }));
+    for (const stored of [undefined, null, {}, ["app"], { app: 1 }, { app: "web", "pod-template-hash": "abc" }, { app: "web-debug" }]) {
+      assert.deepEqual(await selectorOf(targetWith({ workloadSelectorLabels: stored })), expected(labelled), JSON.stringify(stored));
+    }
+  }
+  // The standard generator hands back the pod's own label object, not a copy with anything removed.
+  const policy = await generateNetworkPolicy(targetWith({}), [], noResolve) as { spec: { podSelector: { matchLabels: unknown } } };
+  assert.equal(policy.spec.podSelector.matchLabels, labelled);
+});
+
+test("selector notes are off unless asked for: a bare generator call emits no header", async () => {
+  for (const generate of [generateNetworkPolicyWithComments, generateCiliumPolicyWithComments]) {
+    for (const pod of [targetWith({}), targetWith({ workloadSelectorLabels: { app: "web" } }), targetWith({ labels: {} })]) {
+      assert.deepEqual((await generate(pod, [], noResolve)).comments.header, []);
+      assert.equal((await generate(pod, [], noResolve, { selectorNotes: true })).comments.header.length, 3);
+    }
+  }
+});
+
+test("target notes: the workload is named when the broker knows it", async () => {
+  const header = async (over: Partial<PodInfo>): Promise<string> =>
+    (await generateNetworkPolicyWithComments(targetWith({ workloadSelectorLabels: { app: "web" }, ...over }), [], noResolve, { selectorNotes: true })).comments.header[0];
+  assert.match(await header({}), /^prod\/web-abc-1 is selected by the selector of its workload, so this policy applies to every pod carrying those labels\.$/);
+  assert.match(await header({ workload: "web" }), /selector of its workload web, so/);
+  assert.match(await header({ workload: "web", workloadKind: "Deployment" }), /selector of its workload Deployment\/web, so/);
+});
+
+test("podIdentity — the peer's stored selector when usable, else its own labels, noted only when asked", () => {
+  const record = { pod_name: "web-abc-1", pod_namespace: "prod", pod_obj: { metadata: { labels: labelled } } };
+  assert.deepEqual(podIdentity({ ...record, workload_selector_labels: { app: "web" } }), { selector: { app: "web" }, namespace: "prod" });
+  // The fallback identity is what it has always been.
+  assert.deepEqual(podIdentity(record), { selector: labelled, namespace: "prod" });
+  assert.deepEqual(podIdentity({ ...record, workload_selector_labels: { app: "web", "pod-template-hash": "abc" } }), { selector: labelled, namespace: "prod" });
+  assert.equal(podIdentity(record)?.selector, labelled);
+  // Labels known to change make the note a WARNING: the rule stops matching and observed traffic is denied.
+  assert.deepEqual(podIdentity(record, { selectorNotes: true }), {
+    selector: labelled, namespace: "prod",
+    selectorNote: "WARNING: peer prod/web-abc-1 has no usable workload selector and is selected by all of its own labels. These change with every rollout, run or pod: pod-template-hash; the rule then stops matching and this traffic is denied",
+  });
+  // A stored selector the pod does not carry is not its selector.
+  assert.deepEqual(podIdentity({ ...record, workload_selector_labels: { app: "web-debug" } }), { selector: labelled, namespace: "prod" });
+  // A stored selector needs no note, and host-network still wins over any labels.
+  assert.deepEqual(podIdentity({ ...record, workload_selector_labels: { app: "web" } }, { selectorNotes: true }), { selector: { app: "web" }, namespace: "prod" });
+  assert.equal(podIdentity({ ...record, host_network: true, workload_selector_labels: { app: "web" } })?.hostNetwork, true);
+  // No labels on the record: a stored selector cannot be checked against the pod, so the peer is
+  // pinned by its IP, as it was before the stored selector was read.
+  assert.equal(podIdentity({ pod_name: "x", pod_namespace: "prod", workload_selector_labels: { app: "web" } }), null);
+  assert.equal(podIdentity({ pod_name: "bare", pod_namespace: "prod" }), null);
+});
+
+test("makePeerResolver hands its options to podIdentity", async () => {
+  const pod = { pod_name: "web-abc-1", pod_namespace: "prod", pod_ip: "10.0.0.7", pod_obj: { metadata: { labels: { app: "web" } } } };
+  const lookup = { serviceByIP: async () => null, podByIP: async () => pod, pods: async () => [pod] };
+  assert.deepEqual(await makePeerResolver(lookup)("10.0.0.7", { peer: null, timeStamp: "" }), { selector: { app: "web" }, namespace: "prod" });
+  const noted = await makePeerResolver(lookup, { selectorNotes: true })("10.0.0.7", { peer: null, timeStamp: "" });
+  assert.equal(noted?.selectorNote, "peer prod/web-abc-1 has no usable workload selector and is selected by all of its own labels; the rule stops matching when any of them changes");
 });

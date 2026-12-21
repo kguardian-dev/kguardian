@@ -17,7 +17,7 @@ import {
 import { notChecked, parseTrustVerdict, trimImageTrust, trimSigners } from "./signing.js";
 import {
   generateNetworkPolicyWithComments, generateCiliumPolicyWithComments, policyToYAML, makePeerResolver,
-  type PeerResolver, type PodInfo, type TrafficRow, type BrokerPodListEntry, type BrokerServiceRecord,
+  type PeerResolver, type PodInfo, type SelectorNoteOptions, type TrafficRow, type BrokerPodListEntry, type BrokerServiceRecord,
 } from "./generators/networkpolicy.js";
 
 // In-process tool execution — this IS the assistant now. Each of the original
@@ -31,6 +31,11 @@ import {
 
 const s = (v: unknown): string => (typeof v === "string" ? v : "");
 const enc = encodeURIComponent;
+
+// A policy handed to a user says what its selectors are built from
+// (networkpolicy.ts, Selector labels): the peer resolver and the generators
+// are both asked for those notes.
+const SELECTOR_NOTES: SelectorNoteOptions = { selectorNotes: true };
 
 /** The (namespace, kind, name) workload key every profile tool needs. */
 function workloadArgs(a: Record<string, unknown>, tool: string): { namespace: string; kind: string; name: string } {
@@ -63,7 +68,7 @@ function makeBrokerPeerResolver(): PeerResolver {
       const v = await brokerGetJSON("/pod/info");
       return Array.isArray(v) ? (v as BrokerPodListEntry[]) : [];
     },
-  });
+  }, SELECTOR_NOTES);
 }
 
 export interface InProcessResult {
@@ -115,14 +120,16 @@ const handlers: Record<string, Handler> = {
       namespace: detail.pod_namespace ?? "",
       ip: detail.pod_ip ?? podIP,
       labels: detail.pod_obj?.metadata?.labels ?? {},
+      workloadSelectorLabels: detail.workload_selector_labels,
+      workloadKind: detail.workload_kind,
       hostNetwork: detail.host_network ?? null,
       workload: detail.workload_name,
     };
     const type = s(a.policy_type) || "kubernetes";
     const brokerPeerResolver = makeBrokerPeerResolver();
     const { policy, comments } = type === "cilium"
-      ? await generateCiliumPolicyWithComments(pod, traffic, brokerPeerResolver)
-      : await generateNetworkPolicyWithComments(pod, traffic, brokerPeerResolver);
+      ? await generateCiliumPolicyWithComments(pod, traffic, brokerPeerResolver, SELECTOR_NOTES)
+      : await generateNetworkPolicyWithComments(pod, traffic, brokerPeerResolver, SELECTOR_NOTES);
     const yaml = policyToYAML(policy, comments);
     // Align with the cluster CNI (issue #1413): never refuse and never
     // silently switch kinds — annotate, so the model (or a scripted

@@ -15,6 +15,7 @@ import {
   specNodeName,
   yamlComments,
 } from './hostNetwork';
+import { peerSelectorComment, podSelector, targetSelectorComments, type PolicyNoteOptions } from './selectorLabels';
 
 /**
  * The port of an observed row, or null when it has none NetworkPolicy can
@@ -39,8 +40,14 @@ export function observedProtocol(protocol: string | null | undefined): string {
 /**
  * `sources` are the listings the caller already holds (the map's pods and
  * Services); without them the resolver downloads `/pod/info` again.
+ * `options.selectorNotes` adds the comments saying what each selector is
+ * built from (utils/selectorLabels); the editor asks for them.
  */
-export async function generateNetworkPolicy(pod: PodNodeData, sources: IdentitySources = {}): Promise<NetworkPolicy> {
+export async function generateNetworkPolicy(
+  pod: PodNodeData,
+  sources: IdentitySources = {},
+  options: PolicyNoteOptions = {},
+): Promise<NetworkPolicy> {
   const ingressRules: NetworkPolicyRule[] = [];
   const egressRules: NetworkPolicyRule[] = [];
 
@@ -131,6 +138,8 @@ export async function generateNetworkPolicy(pod: PodNodeData, sources: IdentityS
   // needed to decide whether a podSelector can match it at all.
   interface PeerPodFacts {
     labels: Record<string, string> | null;
+    // `labels` are the pod's own, not its workload's stored selector.
+    ownLabels?: boolean;
     hostNetwork: boolean | undefined;
     nodeName?: string;
     workloadName?: string;
@@ -162,13 +171,11 @@ export async function generateNetworkPolicy(pod: PodNodeData, sources: IdentityS
       const podInfo = resolver.index?.podsByName.get(podName) ?? (await apiClient.getPodDetailsByName(podName));
       if (!podInfo) return facts;
 
-      // First try workload selector labels
-      if (podInfo.workload_selector_labels && Object.keys(podInfo.workload_selector_labels).length > 0) {
-        facts.labels = podInfo.workload_selector_labels;
-      } else if (podInfo.pod_obj?.metadata?.labels && Object.keys(podInfo.pod_obj.metadata.labels).length > 0) {
-        // Fall back to pod labels from pod spec
-        facts.labels = podInfo.pod_obj.metadata.labels;
-      }
+      // The workload's stored selector when usable, else the pod's own labels
+      // as they are (utils/selectorLabels).
+      const selector = podSelector(podInfo);
+      facts.labels = selector.labels;
+      facts.ownLabels = selector.source === 'pod';
       // null/absent host_network (old broker) stays undefined ⇒ legacy rendering.
       if (typeof podInfo.host_network === 'boolean') facts.hostNetwork = podInfo.host_network;
       facts.nodeName = podInfo.node_name || specNodeName(podInfo) || undefined;
@@ -313,7 +320,14 @@ export async function generateNetworkPolicy(pod: PodNodeData, sources: IdentityS
         };
       }
 
-      return { peers: [peer] };
+      // Say so when the selector is the pod's own labels or the guess below,
+      // not when it is a stored selector, wherever the labels were read from:
+      // the by-name record, or the identity when that read found nothing.
+      const ownLabels = facts.labels ? facts.ownLabels === true : identity.podLabels ? identity.podLabelsOwn === true : true;
+      const selectorComment = options.selectorNotes && ownLabels
+        ? peerSelectorComment(identity.podNamespace || facts.namespace || 'default', identity.podName, labels)
+        : undefined;
+      return { peers: [peer], ...(selectorComment && { comment: selectorComment }) };
     } else {
       // External IP - use IP block. The host mask follows the address family:
       // /32 for IPv4, /128 for IPv6 (a /32 on a v6 address would cover 2^96
@@ -406,21 +420,23 @@ export async function generateNetworkPolicy(pod: PodNodeData, sources: IdentityS
   // Use pod identity for resource name, fallback to pod name if not available
   const resourceName = pod.pod.pod_identity || pod.pod.pod_name;
 
-  // Get labels for the target pod (workload selector labels or pod labels)
-  let targetPodLabels: Record<string, string> = { app: pod.pod.pod_name };
+  // Labels for the target pod: its workload's stored selector when usable,
+  // else its own labels as they are, else a guess from its name
+  // (utils/selectorLabels).
+  const target = podSelector(pod.pod);
+  const targetPodLabels: Record<string, string> = target.labels ?? { app: pod.pod.pod_name };
 
-  if (pod.pod.workload_selector_labels && Object.keys(pod.pod.workload_selector_labels).length > 0) {
-    targetPodLabels = pod.pod.workload_selector_labels;
-  } else if (pod.pod.pod_obj?.metadata?.labels && Object.keys(pod.pod.pod_obj.metadata.labels).length > 0) {
-    targetPodLabels = pod.pod.pod_obj.metadata.labels;
-  }
-
-  const policy: NetworkPolicy = {
+  const warnings = [
     // A host-network target cannot be selected by any namespaced
     // NetworkPolicy. Emit the policy anyway — the rules are still the right
     // shape for a host-firewall rewrite — but lead with a warning so nobody
     // applies it expecting enforcement.
-    ...(isHostNetworkTarget(pod) && { warnings: hostNetworkTargetWarning('standard', pod.pod.pod_namespace || 'default', hostNetworkTargetName(pod)) }),
+    ...(isHostNetworkTarget(pod) ? hostNetworkTargetWarning('standard', pod.pod.pod_namespace || 'default', hostNetworkTargetName(pod)) : []),
+    ...(options.selectorNotes ? targetSelectorComments(pod, target) : []),
+  ];
+
+  const policy: NetworkPolicy = {
+    ...(warnings.length > 0 && { warnings }),
     apiVersion: 'networking.k8s.io/v1',
     kind: 'NetworkPolicy',
     metadata: {

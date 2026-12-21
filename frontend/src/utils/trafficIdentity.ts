@@ -1,6 +1,7 @@
 import type { NetworkTraffic, PodInfo, ServiceInfo } from '../types';
 import { apiClient } from '../services/api';
 import { specNodeName } from './hostNetwork';
+import { podSelector } from './selectorLabels';
 import {
   buildPeerIndex,
   isPlaceholderPod,
@@ -18,6 +19,10 @@ export interface TrafficIdentity {
   podName?: string;
   podNamespace?: string;
   podLabels?: Record<string, string>;
+  /** `podLabels` are the pod's own labels, not its workload's stored selector
+   *  (utils/selectorLabels). The generators say so above the rule; absent, the
+   *  labels are a stored selector and need no note. */
+  podLabelsOwn?: boolean;
   svcName?: string;
   svcNamespace?: string;
   svcSelector?: Record<string, string>;
@@ -53,6 +58,7 @@ function podIdentityFromRecord(podInfo: PodInfo): TrafficIdentity {
     podName: podInfo.pod_name,
     podNamespace: podInfo.pod_namespace || undefined,
     podLabels: peerSelectorLabels(podInfo) ?? undefined,
+    ...(podSelector(podInfo).source === 'pod' && { podLabelsOwn: true }),
     hostNetwork: typeof podInfo.host_network === 'boolean' ? podInfo.host_network : undefined,
     nodeName: podInfo.node_name || specNodeName(podInfo) || undefined,
     workloadName: podInfo.workload_name || undefined,
