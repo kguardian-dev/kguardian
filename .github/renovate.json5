@@ -13,8 +13,10 @@
     ":timezone(Australia/Melbourne)",
     "github>kguardian-dev/kguardian//.github/renovate/autoMerge.json5",
   ],
-  "dependencyDashboardTitle": "Renovate Dashboard 🤖",
-  "dependencyDashboardAutoclose": true,
+  "dependencyDashboard": {
+    "title": "Renovate Dashboard 🤖",
+    "autoclose": true,
+  },
   "configWarningReuseIssue": true,
   "suppressNotifications": ["prEditedNotification", "prIgnoreNotification"],
   "platformAutomerge": true,
