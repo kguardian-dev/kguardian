@@ -45,6 +45,10 @@ spec:
     spec:
       restartPolicy: Never
       automountServiceAccountToken: false
+      # Group-owns the mounted password file (mode 0440) for the
+      # container's non-root user.
+      securityContext:
+        fsGroup: 65534
       containers:
         - name: pg-dumpall
           image: "{{ .Values.database.image.repository }}:{{ .Values.database.image.tag }}"
@@ -75,11 +79,6 @@ spec:
               value: "{{ .Values.database.container.port }}"
             - name: PGUSER
               value: {{ .Values.database.user | quote }}
-            - name: PGPASSWORD
-              valueFrom:
-                secretKeyRef:
-                  name: {{ include "kguardian.dbSecretName" . }}
-                  key: {{ .Values.database.passwordSecretKey }}
             - name: PGDATABASE
               value: {{ .Values.database.databaseName | quote }}
           command:
@@ -87,6 +86,9 @@ spec:
             - -c
             - |
               set -eu
+              # From the mounted Secret rather than the pod spec's env.
+              PGPASSWORD="$(cat /var/run/secrets/kguardian/db/password)"
+              export PGPASSWORD
               ts="$(date -u +%Y%m%d-%H%M%SZ)"
               echo "=== kguardian-db pre-upgrade dump @ ${ts} ==="
               echo "=== retrieve with: kubectl logs job/{{ .Values.database.name }}-pre-upgrade-backup ==="
@@ -119,4 +121,16 @@ spec:
                 exit 0
               fi
               echo "=== end of dump @ $(date -u +%Y%m%d-%H%M%SZ) ==="
+          volumeMounts:
+            - mountPath: /var/run/secrets/kguardian/db
+              name: db-password
+              readOnly: true
+      volumes:
+        - name: db-password
+          secret:
+            secretName: {{ include "kguardian.dbSecretName" . }}
+            defaultMode: 0440
+            items:
+              - key: {{ .Values.database.passwordSecretKey }}
+                path: password
 {{- end }}

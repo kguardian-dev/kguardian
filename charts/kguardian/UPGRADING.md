@@ -1,5 +1,20 @@
 # Upgrading the kguardian Helm chart
 
+## Upgrading to 1.30.0: database password as a file, read-only root filesystem
+
+The bundled Postgres reads its password from the mounted Secret
+(`POSTGRES_PASSWORD_FILE`) instead of a `POSTGRES_PASSWORD` environment
+variable, and runs with a read-only root filesystem
+(`database.securityContext.readOnlyRootFilesystem: true`). The chart mounts
+emptyDirs at `/var/run/postgresql` and `/tmp`. Data stays on the PVC, the
+password and Secret are unchanged, and the password only matters when an
+empty data directory is initialised, so existing databases need nothing.
+The pre-upgrade backup Job reads the same file.
+
+If you run a custom Postgres image that writes outside its data directory,
+`/var/run/postgresql` or `/tmp`, set
+`database.securityContext.readOnlyRootFilesystem: false`.
+
 ## Upgrading to 1.30.0: non-root UID 65532, explicit namespaces
 
 The broker, evaluator, frontend and llm-bridge now run as UID and GID 65532

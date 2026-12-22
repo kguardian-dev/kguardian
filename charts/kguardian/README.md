@@ -277,7 +277,7 @@ The following table lists the configurable parameters of the kguardian chart and
 | database.podSecurityContext | object | `{"fsGroup":999,"fsGroupChangePolicy":"OnRootMismatch","runAsGroup":999,"runAsUser":999,"seccompProfile":{"type":"RuntimeDefault"},"supplementalGroups":[999]}` | Database pod security context. Runs as postgres user (999) |
 | database.priorityClassName | string | `""` | Priority class to be used for the kguardian database pods |
 | database.resources | object | `{"limits":{"memory":"512Mi"},"requests":{"cpu":"100m","memory":"256Mi"}}` | Database pod resource requests and limits |
-| database.securityContext | object | `{"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]},"privileged":false,"readOnlyRootFilesystem":false,"runAsNonRoot":true,"runAsUser":999}` | Database container security context. Non-root with dropped capabilities |
+| database.securityContext | object | `{"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]},"privileged":false,"readOnlyRootFilesystem":true,"runAsNonRoot":true,"runAsUser":999}` | Database container security context. Non-root with dropped capabilities and a read-only root filesystem: the data directory is the PVC, and the chart mounts emptyDirs at /var/run/postgresql and /tmp. |
 | database.service.name | string | `"kguardian-db"` | Database service name |
 | database.service.port | int | `5432` | Database service port |
 | database.service.type | string | `"ClusterIP"` | Database service type |

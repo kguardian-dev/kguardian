@@ -1423,13 +1423,15 @@ database:
     seccompProfile:
       type: RuntimeDefault
 
-  # -- Database container security context. Non-root with dropped capabilities
+  # -- Database container security context. Non-root with dropped
+  # capabilities and a read-only root filesystem: the data directory is the
+  # PVC, and the chart mounts emptyDirs at /var/run/postgresql and /tmp.
   securityContext:
     privileged: false
     capabilities:
       drop:
       - ALL
-    readOnlyRootFilesystem: false
+    readOnlyRootFilesystem: true
     runAsNonRoot: true
     runAsUser: 999
     allowPrivilegeEscalation: false
