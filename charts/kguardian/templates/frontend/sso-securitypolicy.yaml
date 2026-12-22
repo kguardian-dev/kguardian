@@ -9,6 +9,7 @@ apiVersion: gateway.envoyproxy.io/v1alpha1
 kind: SecurityPolicy
 metadata:
   name: {{ include "kguardian.name" . }}-frontend-sso
+  namespace: {{ include "kguardian.namespace" . }}
   labels:
     {{- include "kguardian.labels" . | nindent 4 }}
 spec:

@@ -1766,8 +1766,11 @@ render "llm-netpol-on" "${LLM_NP_ON[@]}" && {
   np="$(workload NetworkPolicy kguardian-llm-bridge)"
   [ -n "$np" ] || { echo "FAIL [llm-netpol-on]: llm-bridge NetworkPolicy did not render"; fail=1; }
   assert_netpol_spec "llm-netpol-on" "$np" "$LLM_NP_FRONTEND_ONLY"
-  # The policy must land where the Deployment does: neither carries a namespace.
-  if grep -q '^  namespace:' <<<"$np" || workload Deployment kguardian-llm-bridge | grep -q '^  namespace:'; then
+  # The policy must land where the Deployment does: both carry the same
+  # namespace, the one kguardian.namespace resolves to.
+  np_ns="$(grep -m1 '^  namespace:' <<<"$np")"
+  dep_ns="$(workload Deployment kguardian-llm-bridge | grep -m1 '^  namespace:')"
+  if [ -z "$np_ns" ] || [ "$np_ns" != "$dep_ns" ]; then
     echo "FAIL [llm-netpol-on]: the policy and the llm-bridge Deployment must share the release namespace"; fail=1
   fi
 }

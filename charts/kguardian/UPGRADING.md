@@ -1,5 +1,28 @@
 # Upgrading the kguardian Helm chart
 
+## Upgrading to 1.30.0: non-root UID 65532, explicit namespaces
+
+The broker, evaluator, frontend and llm-bridge now run as UID and GID 65532
+(previously 1000, or 1337 for the frontend), the same as supplychain. Their
+images keep every file root-owned and world-readable, and none of them has a
+persistent volume, so the change needs no migration. If you pinned
+`runAsUser`, `runAsGroup`, `fsGroup` or `supplementalGroups` for these
+components in your own values, those values still win. Policies that only
+admit specific UIDs (Pod Security admission does not; some Kyverno and
+Gatekeeper policies do) must allow 65532. The broker image itself now also
+defaults to `USER 65532:65532`.
+
+Every namespaced object now sets `metadata.namespace` from
+`namespace.name`, or the release namespace when that is empty (the default).
+With the default nothing moves. If you set `namespace.name` to something
+other than the namespace you install into, objects that used to land in the
+release namespace now land in `namespace.name`, where the ClusterRoleBindings
+and the controller's broker address already pointed.
+
+The controller's and broker's busybox init containers now have resource
+requests and limits (`controller.initContainer.resources`,
+`broker.initContainer.resources`).
+
 ## Upgrading to 1.29.1: llm-bridge CORS default
 
 llm-bridge now allows only loopback browser origins (`localhost`, `127.0.0.1`,

@@ -92,4 +92,9 @@ ENV MALLOC_ARENA_MAX=2
 
 EXPOSE 9090
 
+# Non-root by default, so the image is safe to run outside the Helm chart
+# too (the chart sets the same UID). Numeric, as the image has no passwd entry
+# for it; nothing in the image needs one.
+USER 65532:65532
+
 CMD ["/broker"]

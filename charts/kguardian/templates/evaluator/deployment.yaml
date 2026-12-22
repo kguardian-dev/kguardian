@@ -23,8 +23,11 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: {{ .Values.evaluator.service.name }}
+  namespace: {{ include "kguardian.namespace" . }}
   labels:
     {{- include "kguardian.labels" . | nindent 4 }}
+  annotations:
+    checkov.io/skip1: CKV_K8S_38=Watches AuditNetworkPolicy, NetworkPolicy and pod objects through the API server
 spec:
   {{- if not .Values.evaluator.autoscaling.enabled }}
   replicas: {{ .Values.evaluator.replicaCount }}
