@@ -68,7 +68,7 @@ RUN out="$(./target/release/broker 2>&1 || true)"; \
     echo "$out" | grep -q "DATABASE_URL must be set" \
     || { echo "broker binary did not reach its startup check: was the placeholder built?"; echo "$out"; exit 1; }
 
-FROM debian:13.7-slim AS app
+FROM debian:13.8-slim AS app
 
 # ca-certificates: root store for the outbound HTTPS version check-in.
 # --no-install-recommends drops krb5-locales, libldap-common and
