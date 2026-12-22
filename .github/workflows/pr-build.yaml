@@ -24,6 +24,14 @@ permissions:
   packages: write
   pull-requests: write
 
+# A new push to a pull request (a Renovate rebase, most often) replaces the
+# commit the running build is for: cancel that build rather than let it finish
+# behind the queue. Renovate rebases every open pull request when main moves,
+# and without this each one kept two full builds queued.
+concurrency:
+  group: pr-build-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
 jobs:
   # Detect which components changed
   detect-changes:
@@ -136,7 +144,7 @@ jobs:
         # The nightly toolchain this job used to install first (with miri and
         # rust-src) was immediately overridden by stable and never used: there
         # is no rust-toolchain.toml and no nightly feature in the crate.
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: stable
           targets: ${{ matrix.target }}
@@ -283,24 +291,25 @@ jobs:
             protobuf-compiler
 
       - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: stable
           components: rustfmt, clippy
 
-      - name: Cache Rust dependencies
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      - name: Cache Rust build
+        # Same reasoning as build-controller: actions/cache never pruned
+        # controller/target/, so the debug profile plus every --all-targets
+        # test binary grew without bound toward the 10 GB per-repository limit.
+        #
+        # Deliberately a separate cache from build-controller's, not a
+        # shared-key. That job compiles --release for an explicit target
+        # triple; this one builds debug for the host. The two write disjoint
+        # paths under target/, so one key would mean each job restoring the
+        # other's artifacts and racing to save, for no reuse.
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
-          path: |
-            ~/.cargo/bin/
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            controller/target/
-          key: ${{ runner.os }}-cargo-controller-test-${{ hashFiles('controller/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-controller-test-
-            ${{ runner.os }}-cargo-controller-
+          workspaces: controller -> target
+          key: test
 
       - name: cargo fmt --check
         working-directory: controller
@@ -559,7 +568,7 @@ jobs:
             pkg-config
 
       - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: stable
           components: rustfmt, clippy
@@ -875,7 +884,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Set up Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: '24'
           cache: npm
@@ -899,7 +908,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Set up Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: '24'
           cache: npm
@@ -946,7 +955,7 @@ jobs:
       - name: golangci-lint
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9
         with:
-          version: v2.15.0 # pinned; bump deliberately (a new release can add failing linters)
+          version: v2.16.0 # pinned; bump deliberately (a new release can add failing linters)
           working-directory: evaluator
           args: --timeout=5m
 
@@ -1121,7 +1130,7 @@ jobs:
       - name: golangci-lint
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9
         with:
-          version: v2.15.0 # pinned; bump deliberately (a new release can add failing linters)
+          version: v2.16.0 # pinned; bump deliberately (a new release can add failing linters)
           working-directory: supplychain
           args: --timeout=5m
 
@@ -1208,7 +1217,7 @@ jobs:
       - name: golangci-lint
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9
         with:
-          version: v2.15.0 # pinned; bump deliberately (a new release can add failing linters)
+          version: v2.16.0 # pinned; bump deliberately (a new release can add failing linters)
           working-directory: supplychain-matcher
           args: --timeout=15m
 
@@ -1299,7 +1308,7 @@ jobs:
       - name: golangci-lint
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9
         with:
-          version: v2.15.0 # pinned; bump deliberately (a new release can add failing linters)
+          version: v2.16.0 # pinned; bump deliberately (a new release can add failing linters)
           working-directory: cataloger
           args: --timeout=15m
 

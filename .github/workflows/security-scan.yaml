@@ -17,6 +17,13 @@ permissions:
   contents: read
   security-events: write
 
+# On a pull request, a new push cancels the scan of the commit it replaces.
+# Runs on main and the weekly run fall back to the run id, a group of one, so
+# none of them is cancelled or held back: each uploads results for its commit.
+concurrency:
+  group: security-scan-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   # Trivy vulnerability scanning for container images
   trivy-fs:
