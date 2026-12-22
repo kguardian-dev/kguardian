@@ -39,21 +39,68 @@ impl CustomizeConnection<PgConnection, diesel::r2d2::Error> for StatementTimeout
     }
 }
 
-pub fn establish_connection() -> ConnectionManager<PgConnection> {
-    dotenv().ok();
-
-    // Trim to defend against operator-pasted URLs with trailing
-    // newlines or surrounding whitespace — postgres would error
-    // out far later with a confusing parse failure if we passed
-    // those through. Empty-after-trim still triggers the
-    // "DATABASE_URL must be set" panic (a deliberate startup
-    // assertion — see the test pinning this contract in
-    // conn.rs's panics_when_database_url_unset test).
-    let database_url = env::var("DATABASE_URL")
+/// The Postgres URL the broker connects with.
+///
+/// `DATABASE_URL`, trimmed (operator-pasted URLs often carry a trailing
+/// newline, which postgres would reject far later with a confusing parse
+/// error). When `DB_PASSWORD_FILE` names a file, its contents become the
+/// URL's password, replacing any password the URL carries: the Helm chart
+/// mounts the DB Secret there instead of putting the password in the pod's
+/// environment. The password is percent-encoded into the URL, so any
+/// character works, including the `@`, `/` and `:` that break a password
+/// pasted into the URL as text.
+///
+/// `Ok(None)` when `DATABASE_URL` is unset or blank. Errors never include
+/// the URL, which may hold a password.
+pub fn database_url() -> Result<Option<String>, String> {
+    let Some(url) = env::var("DATABASE_URL")
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
-        .expect("DATABASE_URL must be set");
+    else {
+        return Ok(None);
+    };
+    let Some(path) = env::var("DB_PASSWORD_FILE")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    else {
+        return Ok(Some(url));
+    };
+    let raw = std::fs::read_to_string(&path)
+        .map_err(|e| format!("DB_PASSWORD_FILE {path} could not be read: {e}"))?;
+    // A Secret written with `echo` or an editor ends in a newline that is
+    // not part of the password. Only the line ending is dropped: leading or
+    // inner spaces may be part of it.
+    let password = raw
+        .strip_suffix('\n')
+        .map(|p| p.strip_suffix('\r').unwrap_or(p))
+        .unwrap_or(&raw);
+    if password.is_empty() {
+        return Err(format!("DB_PASSWORD_FILE {path} is empty"));
+    }
+    with_password(&url, password).map(Some)
+}
+
+fn with_password(url: &str, password: &str) -> Result<String, String> {
+    let mut parsed =
+        url::Url::parse(url).map_err(|e| format!("DATABASE_URL is not a valid URL: {e}"))?;
+    parsed
+        .set_password(Some(password))
+        .map_err(|()| "DATABASE_URL has no host, so it cannot carry a password".to_string())?;
+    Ok(parsed.into())
+}
+
+pub fn establish_connection() -> ConnectionManager<PgConnection> {
+    dotenv().ok();
+
+    // Unset or blank still triggers the "DATABASE_URL must be set" panic
+    // (a deliberate startup assertion — see panics_when_database_url_unset).
+    let database_url = match database_url() {
+        Ok(Some(url)) => url,
+        Ok(None) => panic!("DATABASE_URL must be set"),
+        Err(e) => panic!("{e}"),
+    };
     ConnectionManager::<PgConnection>::new(database_url)
 }
 
@@ -151,5 +198,112 @@ mod tests {
             Some("  postgres://x:y@example.invalid/db\n"),
         );
         let _mgr = establish_connection();
+    }
+
+    /// A password file in the temp dir, removed on drop.
+    struct PasswordFile(std::path::PathBuf);
+
+    impl PasswordFile {
+        fn path(&self) -> &std::path::Path {
+            &self.0
+        }
+    }
+
+    impl Drop for PasswordFile {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    fn password_file(contents: &str) -> PasswordFile {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static N: AtomicU32 = AtomicU32::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "kguardian-broker-dbpw-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::write(&path, contents).unwrap();
+        PasswordFile(path)
+    }
+
+    #[test]
+    fn without_a_password_file_the_url_is_used_as_given() {
+        let _lock = crate::test_support::env_lock();
+        let _u = EnvGuard::set("DATABASE_URL", Some(" postgres://u:p@db:5432/k\n"));
+        let _f = EnvGuard::set("DB_PASSWORD_FILE", None);
+        assert_eq!(
+            database_url().unwrap().as_deref(),
+            Some("postgres://u:p@db:5432/k")
+        );
+    }
+
+    #[test]
+    fn the_password_file_supplies_the_password() {
+        let _lock = crate::test_support::env_lock();
+        let f = password_file("s3cret\n");
+        let _u = EnvGuard::set("DATABASE_URL", Some("postgres://kguardian@db:5432/k"));
+        let _f = EnvGuard::set("DB_PASSWORD_FILE", Some(f.path().to_str().unwrap()));
+        assert_eq!(
+            database_url().unwrap().as_deref(),
+            Some("postgres://kguardian:s3cret@db:5432/k")
+        );
+    }
+
+    #[test]
+    fn the_password_file_replaces_a_password_in_the_url() {
+        let _lock = crate::test_support::env_lock();
+        let f = password_file("from-file");
+        let _u = EnvGuard::set(
+            "DATABASE_URL",
+            Some("postgres://u:from-url@db:5432/k?sslmode=require"),
+        );
+        let _f = EnvGuard::set("DB_PASSWORD_FILE", Some(f.path().to_str().unwrap()));
+        assert_eq!(
+            database_url().unwrap().as_deref(),
+            Some("postgres://u:from-file@db:5432/k?sslmode=require")
+        );
+    }
+
+    #[test]
+    fn url_special_characters_in_the_password_are_percent_encoded() {
+        // Pasted into the URL as text, "@" ends the userinfo, "/" starts
+        // the path and ":" a port: the URL would point somewhere else.
+        let _lock = crate::test_support::env_lock();
+        let f = password_file("p@ss/w:rd#1 x\r\n");
+        let _u = EnvGuard::set("DATABASE_URL", Some("postgres://u@db:5432/k"));
+        let _f = EnvGuard::set("DB_PASSWORD_FILE", Some(f.path().to_str().unwrap()));
+        let got = database_url().unwrap().unwrap();
+        let parsed = url::Url::parse(&got).unwrap();
+        assert_eq!(parsed.host_str(), Some("db"));
+        assert_eq!(parsed.port(), Some(5432));
+        assert_eq!(parsed.path(), "/k");
+        let decoded = percent_encoding::percent_decode_str(parsed.password().unwrap())
+            .decode_utf8()
+            .unwrap();
+        assert_eq!(decoded, "p@ss/w:rd#1 x");
+    }
+
+    #[test]
+    fn an_unreadable_or_empty_password_file_is_an_error_that_hides_the_url() {
+        let _lock = crate::test_support::env_lock();
+        let _u = EnvGuard::set("DATABASE_URL", Some("postgres://u:hunter2@db/k"));
+        let _f = EnvGuard::set("DB_PASSWORD_FILE", Some("/nonexistent/kguardian/password"));
+        let e = database_url().unwrap_err();
+        assert!(e.contains("/nonexistent/kguardian/password"), "{e}");
+        assert!(!e.contains("hunter2"), "{e}");
+
+        let empty = password_file("\n");
+        let _f = EnvGuard::set("DB_PASSWORD_FILE", Some(empty.path().to_str().unwrap()));
+        assert!(database_url().unwrap_err().ends_with("is empty"));
+    }
+
+    #[test]
+    fn an_unset_url_is_none_even_with_a_password_file() {
+        let _lock = crate::test_support::env_lock();
+        let f = password_file("x");
+        let _u = EnvGuard::set("DATABASE_URL", None);
+        let _f = EnvGuard::set("DB_PASSWORD_FILE", Some(f.path().to_str().unwrap()));
+        assert_eq!(database_url().unwrap(), None);
     }
 }

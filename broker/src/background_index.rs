@@ -470,13 +470,16 @@ fn ensure_all(url: &str, history_on: bool) -> Result<bool, String> {
 /// own connection, so neither readiness nor the request pool ever waits on
 /// a build.
 pub(crate) fn spawn(history_on: bool) {
-    let Some(url) = std::env::var("DATABASE_URL")
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-    else {
-        warn!("DATABASE_URL unset; not maintaining the background indexes");
-        return;
+    let url = match crate::conn::database_url() {
+        Ok(Some(url)) => url,
+        Ok(None) => {
+            warn!("DATABASE_URL unset; not maintaining the background indexes");
+            return;
+        }
+        Err(e) => {
+            warn!("{e}; not maintaining the background indexes");
+            return;
+        }
     };
     actix_web::rt::spawn(async move {
         tokio::time::sleep(WARMUP).await;
