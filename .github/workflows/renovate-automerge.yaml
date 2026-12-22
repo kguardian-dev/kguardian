@@ -14,9 +14,12 @@ on:
     - cron: "*/30 * * * *"
   workflow_dispatch:
 
+# For the job's own token, which lists the PRs and reads their checks.
 permissions:
+  checks: read
   contents: read
   pull-requests: read
+  statuses: read
 
 concurrency:
   group: renovate-automerge
@@ -27,27 +30,30 @@ jobs:
     name: Merge green non-major Renovate PRs
     runs-on: ubuntu-latest
     steps:
-      # The sweep merges as kguardian-bot, the app Renovate and release-please
-      # already run as. It used an admin's personal access token until GitHub
-      # began rejecting that token; an app token is minted for each run, so
-      # there is nothing to renew.
+      # The merge runs as the GitHub App behind ARX_GITHUB_APP_*, the one
+      # release-please runs as. A bot cannot give the code-owner review main
+      # requires, so the app is on the bypass list of main's pull request
+      # rules; without that entry every merge here is refused.
+      #
+      # The sweep used an admin's personal access token until GitHub began
+      # rejecting it. An app token is minted for each run, so there is nothing
+      # to renew.
+      #
+      # No permission-* inputs: the token takes what the installation grants.
+      # A merge needs contents and pull requests, and workflows as well when
+      # the PR edits a file under .github/workflows.
       - name: Generate Token
         uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3
         id: app-token
         with:
           app-id: "${{ secrets.ARX_GITHUB_APP_ID }}"
           private-key: "${{ secrets.ARX_GITHUB_APP_PRIVATE_KEY }}"
-          # checks and statuses: read each PR's check results.
-          # workflows: Renovate's action bumps edit files under .github/workflows.
-          permission-checks: read
-          permission-contents: write
-          permission-pull-requests: write
-          permission-statuses: read
-          permission-workflows: write
 
       - name: Admin-merge eligible PRs
         env:
-          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          # Reads go through the job's token; only the merge uses the app's.
+          GH_TOKEN: ${{ github.token }}
+          MERGE_TOKEN: ${{ steps.app-token.outputs.token }}
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
@@ -78,7 +84,7 @@ jobs:
             if gh pr checks "$pr" --repo "$REPO" >/dev/null 2>&1; then
               echo "Admin-merging Renovate PR #$pr"
               attempted=$((attempted + 1))
-              if ! gh pr merge "$pr" --repo "$REPO" --squash --admin --delete-branch; then
+              if ! GH_TOKEN="$MERGE_TOKEN" gh pr merge "$pr" --repo "$REPO" --squash --admin --delete-branch; then
                 failed=$((failed + 1))
                 echo "::warning::merge failed for #$pr; will retry next run"
               fi
