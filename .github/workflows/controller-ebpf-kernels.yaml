@@ -89,14 +89,14 @@ jobs:
             protobuf-compiler
 
       - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: stable
 
-      # A cache of its own, apart from the one pr-build and the stress run
-      # share for this crate: those jobs build on ubuntu-latest, and target/
-      # holds build scripts and C objects linked against the runner's glibc,
-      # which is newer there than on this job's pinned runner.
+      # A cache apart from pr-build's for this crate, shared only with the
+      # stress run, which is pinned to the same runner: pr-build compiles on
+      # ubuntu-latest, and target/ holds build scripts and C objects linked
+      # against the runner's glibc, which is newer there than here.
       - name: Cache Rust dependencies
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:

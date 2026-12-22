@@ -31,8 +31,7 @@ jobs:
         env:
           # Admin PAT: main's branch protection (code-owner review +
           # last-push-approval) can only be bypassed by an admin merge, which
-          # the bot's own token cannot perform. Same secret release-please uses
-          # to admin-merge its own PRs.
+          # the bot's own token cannot perform.
           GH_TOKEN: ${{ secrets.KGUARDIAN_PAT }}
           REPO: ${{ github.repository }}
         run: |
