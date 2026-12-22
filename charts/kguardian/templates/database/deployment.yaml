@@ -3,6 +3,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: {{ .Values.database.name }}
+  namespace: {{ include "kguardian.namespace" . }}
 spec:
   replicas: 1
   # Recreate (not RollingUpdate) because the database owns a singleton

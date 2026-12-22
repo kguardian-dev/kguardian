@@ -52,7 +52,9 @@ FROM node:24-alpine
 
 WORKDIR /app
 
-# Create non-root user with UID 1337 to match Helm chart security context.
+# Non-root user for running the image on its own. The Helm chart sets its own
+# UID (65532 by default); the files below are root-owned and world-readable,
+# so any UID can run the server.
 # npm and npx are not used at runtime; removing them drops their bundled
 # dependencies from the image.
 RUN adduser -D -u 1337 -s /bin/sh appuser && \

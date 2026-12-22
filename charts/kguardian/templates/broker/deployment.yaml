@@ -5,6 +5,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: {{ include "kguardian.name" . }}-broker
+  namespace: {{ include "kguardian.namespace" . }}
   labels:
     {{- include "kguardian.labels" . | nindent 4 }}
 spec:
@@ -64,6 +65,10 @@ spec:
           command: ["sh", "-c", "until nc -z {{ include "kguardian.dbHost" . }} {{ include "kguardian.dbPort" . }}; do echo 'waiting for db'; sleep 2; done"]
           securityContext:
             {{- toYaml .Values.broker.initContainer.securityContext | nindent 12 }}
+          {{- with .Values.broker.initContainer.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
       containers:
         - name: broker
           securityContext:

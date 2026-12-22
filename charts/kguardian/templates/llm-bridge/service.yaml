@@ -4,6 +4,7 @@ apiVersion: v1
 kind: Service
 metadata:
   name: {{ .Values.llmBridge.service.name }}
+  namespace: {{ include "kguardian.namespace" . }}
   labels:
     {{- include "kguardian.labels" . | nindent 4 }}
 spec:

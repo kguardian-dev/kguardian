@@ -78,6 +78,15 @@ controller:
       capabilities:
         drop:
           - ALL
+    # -- Init container resources. It only polls with busybox, so the
+    # requests are small; the limits keep a hung poll from growing.
+    resources:
+      requests:
+        cpu: 10m
+        memory: 16Mi
+      limits:
+        cpu: 100m
+        memory: 64Mi
 
   # -- List of image pull secrets for private registries
   imagePullSecrets: []
@@ -618,6 +627,15 @@ broker:
       capabilities:
         drop:
           - ALL
+    # -- Broker init container resources. It only polls with busybox, so the
+    # requests are small; the limits keep a hung poll from growing.
+    resources:
+      requests:
+        cpu: 10m
+        memory: 16Mi
+      limits:
+        cpu: 100m
+        memory: 64Mi
 
   container:
     # -- Broker container port
@@ -643,13 +661,13 @@ broker:
   # -- Annotations to add to broker pods
   podAnnotations: {}
 
-  # -- Broker pod security context. Runs as non-root user 1000
+  # -- Broker pod security context. Runs as non-root user 65532
   podSecurityContext:
-    runAsUser: 1000
-    runAsGroup: 1000
-    fsGroup: 1000
+    runAsUser: 65532
+    runAsGroup: 65532
+    fsGroup: 65532
     fsGroupChangePolicy: OnRootMismatch
-    supplementalGroups: [1000]
+    supplementalGroups: [65532]
     seccompProfile:
       type: RuntimeDefault
 
@@ -661,7 +679,8 @@ broker:
       - ALL
     readOnlyRootFilesystem: true
     runAsNonRoot: true
-    runAsUser: 1000
+    runAsUser: 65532
+    runAsGroup: 65532
     allowPrivilegeEscalation: false
 
   service:
@@ -1500,13 +1519,13 @@ frontend:
   # -- Annotations to add to frontend pods
   podAnnotations: {}
 
-  # -- Frontend pod security context. Runs as non-root user (1337)
+  # -- Frontend pod security context. Runs as non-root user 65532
   podSecurityContext:
-    runAsUser: 1337
-    runAsGroup: 1337
-    fsGroup: 1337
+    runAsUser: 65532
+    runAsGroup: 65532
+    fsGroup: 65532
     fsGroupChangePolicy: OnRootMismatch
-    supplementalGroups: [1337]
+    supplementalGroups: [65532]
     seccompProfile:
       type: RuntimeDefault
 
@@ -1521,7 +1540,8 @@ frontend:
       - ALL
     readOnlyRootFilesystem: true
     runAsNonRoot: true
-    runAsUser: 1337
+    runAsUser: 65532
+    runAsGroup: 65532
     allowPrivilegeEscalation: false
 
   service:
@@ -1906,13 +1926,13 @@ llmBridge:
   # -- Annotations to add to llm-bridge pods
   podAnnotations: {}
 
-  # -- LLM Bridge pod security context. Runs as non-root user (node:1000)
+  # -- LLM Bridge pod security context. Runs as non-root user 65532
   podSecurityContext:
-    runAsUser: 1000
-    runAsGroup: 1000
-    fsGroup: 1000
+    runAsUser: 65532
+    runAsGroup: 65532
+    fsGroup: 65532
     fsGroupChangePolicy: OnRootMismatch
-    supplementalGroups: [1000]
+    supplementalGroups: [65532]
     seccompProfile:
       type: RuntimeDefault
 
@@ -1924,7 +1944,8 @@ llmBridge:
       - ALL
     readOnlyRootFilesystem: true
     runAsNonRoot: true
-    runAsUser: 1000
+    runAsUser: 65532
+    runAsGroup: 65532
     allowPrivilegeEscalation: false
 
   service:
@@ -2150,13 +2171,13 @@ evaluator:
   # -- Annotations to add to evaluator pods
   podAnnotations: {}
 
-  # -- Evaluator pod security context. Runs as non-root user (1000)
+  # -- Evaluator pod security context. Runs as non-root user 65532
   podSecurityContext:
-    runAsUser: 1000
-    runAsGroup: 1000
-    fsGroup: 1000
+    runAsUser: 65532
+    runAsGroup: 65532
+    fsGroup: 65532
     fsGroupChangePolicy: OnRootMismatch
-    supplementalGroups: [1000]
+    supplementalGroups: [65532]
     seccompProfile:
       type: RuntimeDefault
 
@@ -2168,7 +2189,8 @@ evaluator:
       - ALL
     readOnlyRootFilesystem: true
     runAsNonRoot: true
-    runAsUser: 1000
+    runAsUser: 65532
+    runAsGroup: 65532
     allowPrivilegeEscalation: false
 
   # -- Evaluator pod resource requests and limits

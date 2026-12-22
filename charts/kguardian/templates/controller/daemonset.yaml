@@ -5,6 +5,7 @@ apiVersion: apps/v1
 kind: DaemonSet
 metadata:
   name: {{ include "kguardian.name" . }}-controller
+  namespace: {{ include "kguardian.namespace" . }}
   labels:
     {{- include "kguardian.labels" . | nindent 4 }}
 spec:
@@ -48,6 +49,10 @@ spec:
           command: ["sh", "-c", "until wget -qO- http://{{ .Values.broker.service.name }}.{{ include "kguardian.namespace" . }}.svc.cluster.local:{{ .Values.broker.container.port }}/health; do sleep 5; done"]
           securityContext:
             {{- toYaml .Values.controller.initContainer.securityContext | nindent 12 }}
+          {{- with .Values.controller.initContainer.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
       containers:
         - name: controller
           {{- if .Values.controller.image.sha }}
