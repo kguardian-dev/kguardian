@@ -14,9 +14,12 @@ on:
     - cron: "*/30 * * * *"
   workflow_dispatch:
 
+# For the job's own token, which lists the PRs and reads their checks.
 permissions:
+  checks: read
   contents: read
   pull-requests: read
+  statuses: read
 
 concurrency:
   group: renovate-automerge
@@ -27,18 +30,40 @@ jobs:
     name: Merge green non-major Renovate PRs
     runs-on: ubuntu-latest
     steps:
+      # The merge runs as the GitHub App behind ARX_GITHUB_APP_*, the one
+      # release-please runs as. A bot cannot give the code-owner review main
+      # requires, so the app is on the bypass list of main's pull request
+      # rules; without that entry every merge here is refused.
+      #
+      # The sweep used an admin's personal access token until GitHub began
+      # rejecting it. An app token is minted for each run, so there is nothing
+      # to renew.
+      #
+      # No permission-* inputs: the token takes what the installation grants.
+      # A merge needs contents and pull requests, and workflows as well when
+      # the PR edits a file under .github/workflows.
+      - name: Generate Token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3
+        id: app-token
+        with:
+          app-id: "${{ secrets.ARX_GITHUB_APP_ID }}"
+          private-key: "${{ secrets.ARX_GITHUB_APP_PRIVATE_KEY }}"
+
       - name: Admin-merge eligible PRs
         env:
-          # Admin PAT: main's branch protection (code-owner review +
-          # last-push-approval) can only be bypassed by an admin merge, which
-          # the bot's own token cannot perform.
-          GH_TOKEN: ${{ secrets.KGUARDIAN_PAT }}
+          # Reads go through the job's token; only the merge uses the app's.
+          GH_TOKEN: ${{ github.token }}
+          MERGE_TOKEN: ${{ steps.app-token.outputs.token }}
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           # Eligible: open, branch renovate/*, labeled `automerge`, NOT
           # `needs-manual-review`, and GitHub reports it mergeable.
-          mapfile -t prs < <(gh pr list --repo "$REPO" --state open --limit 100 \
+          # A plain assignment, not `mapfile < <(gh ...)`: set -e does not see
+          # a failure inside a process substitution, so a rejected token
+          # (HTTP 401) used to leave the list empty and the job green with
+          # "No eligible Renovate PRs." while nothing was being merged.
+          eligible=$(gh pr list --repo "$REPO" --state open --limit 100 \
             --json number,headRefName,labels,mergeable \
             --jq '.[]
               | select(.headRefName | startswith("renovate/"))
@@ -46,18 +71,31 @@ jobs:
               | select([.labels[].name] | index("needs-manual-review") | not)
               | select(.mergeable == "MERGEABLE")
               | .number')
-          if [ "${#prs[@]}" -eq 0 ]; then
+          if [ -z "$eligible" ]; then
             echo "No eligible Renovate PRs."
             exit 0
           fi
+          mapfile -t prs <<<"$eligible"
+          attempted=0
+          failed=0
           for pr in "${prs[@]}"; do
             # Every check must be passing (gh pr checks exits 0). Pending (8) or
             # failing (1) -> skip; the next scheduled run retries once CI settles.
             if gh pr checks "$pr" --repo "$REPO" >/dev/null 2>&1; then
               echo "Admin-merging Renovate PR #$pr"
-              gh pr merge "$pr" --repo "$REPO" --squash --admin --delete-branch \
-                || echo "::warning::merge failed for #$pr (conflict or race); will retry next run"
+              attempted=$((attempted + 1))
+              if ! GH_TOKEN="$MERGE_TOKEN" gh pr merge "$pr" --repo "$REPO" --squash --admin --delete-branch; then
+                failed=$((failed + 1))
+                echo "::warning::merge failed for #$pr; will retry next run"
+              fi
             else
               echo "PR #$pr checks not all green yet; skipping"
             fi
           done
+          # One failed merge among several is a conflict or a race, and the next
+          # run retries it. Every attempt failing means the token is not allowed
+          # to merge, which would otherwise leave the job green and the PRs open.
+          if [ "$attempted" -gt 0 ] && [ "$failed" -eq "$attempted" ]; then
+            echo "::error::all $attempted merge attempts failed"
+            exit 1
+          fi
