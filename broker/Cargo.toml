@@ -24,7 +24,9 @@ bench = false
 
 [dependencies]
 dotenvy = "0.15.7"
-actix-web = "4.11"
+# Default features minus "cookies": the broker sets no cookies, and the
+# feature only pulls in the cookie crate (GHSA-8wcq-xq25-7fhm).
+actix-web = { version = "4.11", default-features = false, features = ["macros", "compress-brotli", "compress-gzip", "compress-zstd", "http2", "unicode", "compat", "ws"] }
 actix-cors = "0.7"
 diesel = { version = "2.3.6", features = ["postgres","chrono","serde_json","r2d2","64-column-tables"] }
 serde = { version = "1.0.228", features = ["derive"] }
