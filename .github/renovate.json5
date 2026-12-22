@@ -22,6 +22,21 @@
   "platformAutomerge": true,
   "packageRules": [
     {
+      // The two vmtest workflows are held on ubuntu-24.04 on purpose: the
+      // vmtest action's qemu install fails on 26.04 (see the comment on
+      // `runs-on` in controller-ebpf-kernels.yaml). Without this rule Renovate
+      // keeps a red "update dependency ubuntu to v26" PR open against them.
+      // Remove it together with the pin.
+      "description": "Leave the vmtest workflows on the runner image they are pinned to",
+      "matchManagers": ["github-actions"],
+      "matchDatasources": ["github-runners"],
+      "matchFileNames": [
+        ".github/workflows/controller-ebpf-kernels.yaml",
+        ".github/workflows/controller-ebpf-stress.yaml",
+      ],
+      "enabled": false,
+    },
+    {
       // Chart image-tag bumps must cut a chart release: release-please hides
       // chore(deps) commits, so a chart published right before Renovate rolls
       // the tags (e.g. chart 1.13.1 pinning broker 1.11.0 hours after 1.11.1
