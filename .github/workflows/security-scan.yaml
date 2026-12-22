@@ -65,6 +65,8 @@ jobs:
           format: "sarif"
           output: "trivy-config-results.sarif"
           severity: "CRITICAL,HIGH,MEDIUM"
+          # Accepted findings, each scoped to its paths with the reason.
+          trivyignores: ".trivyignore.yaml"
 
       - name: Upload Trivy config results to GitHub Security tab
         uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
@@ -166,6 +168,7 @@ jobs:
           helm template kguardian charts/kguardian \
             --namespace kguardian > /tmp/rendered.yaml
           checkov -f /tmp/rendered.yaml \
+            --config-file .checkov.yaml \
             --framework kubernetes \
             --output sarif \
             --output-file-path /tmp/ \

@@ -8,6 +8,20 @@ metadata:
   namespace: {{ include "kguardian.namespace" . }}
   labels:
     {{- include "kguardian.labels" . | nindent 4 }}
+  # Accepted checkov findings for the eBPF agent; Trivy's are in
+  # .trivyignore.yaml at the repo root.
+  annotations:
+    checkov.io/skip1: CKV_K8S_16=eBPF agent; privileged is required to load and attach BPF programs
+    checkov.io/skip2: CKV_K8S_20=eBPF agent; a privileged container implies privilege escalation
+    checkov.io/skip3: CKV_K8S_23=eBPF agent; runs as root to load BPF programs and read host cgroup and proc state
+    checkov.io/skip4: CKV_K8S_40=eBPF agent; runs as root (UID 0)
+    checkov.io/skip5: CKV_K8S_25=eBPF agent; adds CAP_BPF
+    checkov.io/skip6: CKV_K8S_37=eBPF agent; adds CAP_BPF
+    checkov.io/skip7: CKV_K8S_28=eBPF agent; privileged, so NET_RAW is not dropped
+    checkov.io/skip8: CKV_K8S_19=eBPF agent; host network to observe node-level traffic and map flows to pods
+    checkov.io/skip9: CKV_K8S_38=Reads pods and nodes from the API server to label what it observes
+    checkov.io/skip10: CKV_K8S_8=The controller serves no HTTP endpoint to probe
+    checkov.io/skip11: CKV_K8S_9=The controller serves no HTTP endpoint to probe and receives no traffic
 spec:
   {{- with .Values.controller.updateStrategy }}
   updateStrategy:
