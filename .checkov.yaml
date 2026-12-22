@@ -1,0 +1,22 @@
+# checkov settings for the "Helm Security Lint" job in
+# .github/workflows/security-scan.yaml, which scans the rendered chart.
+#
+# Only chart-wide policy decisions belong here. A finding that is accepted
+# for one workload (the privileged eBPF controller, for example) is skipped
+# with a `checkov.io/skipN` annotation on that resource instead, so the same
+# finding on any other workload still shows up.
+skip-check:
+  # CPU limits are left unset on purpose: they cause CFS throttling under
+  # bursts while the node has idle CPU. Requests and memory limits are set.
+  - CKV_K8S_11
+  # Images are pulled IfNotPresent: Always sends a registry request on every
+  # pod start, which on a DaemonSet spends Docker Hub's per-IP anonymous pull
+  # limit across the fleet (see controller.initContainer.image.pullPolicy).
+  - CKV_K8S_15
+  # Images are pinned by tag by default. Every image takes a digest through
+  # its `image.sha` value for operators who pin by digest.
+  - CKV_K8S_43
+  # NetworkPolicies for the broker, llm-bridge and supplychain are opt-in
+  # (`*.networkPolicy.enabled`), because a policy that does not match the
+  # cluster's CNI and ingress layout breaks the install.
+  - CKV2_K8S_6

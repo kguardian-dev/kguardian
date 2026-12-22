@@ -20,9 +20,17 @@ metadata:
   annotations:
     "helm.sh/hook": test
     "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+    checkov.io/skip1: CKV_K8S_8=A run-once helm test pod; liveness probes do not apply
+    checkov.io/skip2: CKV_K8S_9=A run-once helm test pod; readiness probes do not apply
 spec:
   restartPolicy: Never
   automountServiceAccountToken: false
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 65534
+    runAsGroup: 65534
+    seccompProfile:
+      type: RuntimeDefault
   containers:
     - name: probe
       image: curlimages/curl:8.16.0

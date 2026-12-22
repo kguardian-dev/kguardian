@@ -1,0 +1,127 @@
+# Trivy findings that are accepted on purpose, each with the reason.
+#
+# Read by the Trivy jobs in .github/workflows/security-scan.yaml
+# (TRIVY_IGNOREFILE). Scope every entry to the paths it is true for, so the
+# same finding anywhere else still fails the scan. Findings that are real
+# but not fixed yet stay out of this file and remain open in code scanning:
+#
+#   KSV-0014 (checkov CKV_K8S_22) charts/kguardian/templates/database/deployment.yaml
+#     Postgres runs with a writable root filesystem; it needs emptyDirs for
+#     /var/run/postgresql and /tmp before readOnlyRootFilesystem can be set.
+#   checkov CKV_K8S_35, broker and database
+#     The DB password reaches both as an environment variable from the
+#     Secret, not as a mounted file (POSTGRES_PASSWORD_FILE and an
+#     equivalent for the broker).
+
+misconfigurations:
+  # --- Controller DaemonSet ------------------------------------------------
+  # The controller is the eBPF agent. Loading BPF programs, attaching to
+  # tracepoints and LSM hooks, reading every container's cgroup and
+  # resolving pods by network namespace need host privileges; there is no
+  # unprivileged way to do it.
+  - id: KSV-0017
+    paths: ["charts/kguardian/templates/controller/daemonset.yaml"]
+    statement: "eBPF agent: privileged is required to load and attach BPF programs."
+  - id: KSV-0001
+    paths: ["charts/kguardian/templates/controller/daemonset.yaml"]
+    statement: "eBPF agent: a privileged container implies privilege escalation."
+  - id: KSV-0012
+    paths: ["charts/kguardian/templates/controller/daemonset.yaml"]
+    statement: "eBPF agent: runs as root to load BPF programs and read host cgroup and proc state."
+  - id: KSV-0020
+    paths: ["charts/kguardian/templates/controller/daemonset.yaml"]
+    statement: "eBPF agent: runs as root (UID 0)."
+  - id: KSV-0021
+    paths: ["charts/kguardian/templates/controller/daemonset.yaml"]
+    statement: "eBPF agent: runs as root (GID 0)."
+  - id: KSV-0022
+    paths: ["charts/kguardian/templates/controller/daemonset.yaml"]
+    statement: "eBPF agent: adds CAP_BPF."
+  - id: KSV-0003
+    paths: ["charts/kguardian/templates/controller/daemonset.yaml"]
+    statement: "eBPF agent: privileged; dropping ALL capabilities would stop the probes loading."
+  - id: KSV-0004
+    paths: ["charts/kguardian/templates/controller/daemonset.yaml"]
+    statement: "eBPF agent: privileged; dropping ALL capabilities would stop the probes loading."
+  - id: KSV-0106
+    paths: ["charts/kguardian/templates/controller/daemonset.yaml"]
+    statement: "eBPF agent: needs CAP_BPF, not only NET_BIND_SERVICE."
+  - id: KSV-0009
+    paths: ["charts/kguardian/templates/controller/daemonset.yaml"]
+    statement: "eBPF agent: host network, to observe node-level traffic and map flows to pods."
+  - id: KSV-0023
+    paths: ["charts/kguardian/templates/controller/daemonset.yaml"]
+    statement: "eBPF agent: hostPath mounts for /sys/kernel/debug, BTF, cgroups and the container runtime socket."
+  - id: KSV-0121
+    paths: ["charts/kguardian/templates/controller/daemonset.yaml"]
+    statement: "eBPF agent: the same hostPath mounts as KSV-0023."
+  - id: DS-0002
+    paths: ["controller/Dockerfile", "controller/target/**"]
+    statement: "eBPF agent image: runs as root; see the DaemonSet entries above."
+
+  # --- Broker --------------------------------------------------------------
+  - id: KSV-0036
+    paths: ["charts/kguardian/templates/broker/deployment.yaml"]
+    statement: >-
+      automountServiceAccountToken is false. With leader election on (the
+      default) the broker mounts a projected token of its own, bound to a Role
+      that can only touch its own Lease.
+
+  # --- Database ------------------------------------------------------------
+  - id: KSV-0020
+    paths: ["charts/kguardian/templates/database/deployment.yaml"]
+    statement: >-
+      UID 999 is the postgres user baked into the official image, and existing
+      data directories are owned by it; changing it breaks upgrades.
+  - id: KSV-0021
+    paths: ["charts/kguardian/templates/database/deployment.yaml"]
+    statement: "GID 999: see KSV-0020."
+
+  # --- Chart-wide policy ---------------------------------------------------
+  - id: KSV-0011
+    statement: >-
+      CPU limits are left unset on purpose. They cause CFS throttling under
+      bursts while the node has idle CPU; requests are set for scheduling and
+      memory limits are set. kguardian's own compute findings report
+      throttling for this reason.
+  - id: KSV-0125
+    statement: >-
+      The registries are ghcr.io/kguardian-dev and docker.io library images.
+      Which registries are trusted is the operator's admission policy, not
+      something a chart can declare; every image is overridable.
+  - id: DS-0026
+    statement: >-
+      Docker HEALTHCHECK is ignored by Kubernetes; the chart defines liveness
+      and readiness probes instead.
+
+  # --- Examples ------------------------------------------------------------
+  # examples/seccomp-profiles/ are minimal workloads that show a seccomp
+  # profile being attached. They are left plain so the profile is the only
+  # thing to read, and are not deployed by anything.
+  - id: KSV-0001
+    paths: ["examples/**"]
+    statement: "Demo workload for seccomp profiles; not deployed."
+  - id: KSV-0003
+    paths: ["examples/**"]
+    statement: "Demo workload for seccomp profiles; not deployed."
+  - id: KSV-0004
+    paths: ["examples/**"]
+    statement: "Demo workload for seccomp profiles; not deployed."
+  - id: KSV-0012
+    paths: ["examples/**"]
+    statement: "Demo workload for seccomp profiles; not deployed."
+  - id: KSV-0014
+    paths: ["examples/**"]
+    statement: "Demo workload for seccomp profiles; not deployed."
+  - id: KSV-0020
+    paths: ["examples/**"]
+    statement: "Demo workload for seccomp profiles; not deployed."
+  - id: KSV-0021
+    paths: ["examples/**"]
+    statement: "Demo workload for seccomp profiles; not deployed."
+  - id: KSV-0106
+    paths: ["examples/**"]
+    statement: "Demo workload for seccomp profiles; not deployed."
+  - id: KSV-0117
+    paths: ["examples/**"]
+    statement: "Demo workload for seccomp profiles; not deployed."
