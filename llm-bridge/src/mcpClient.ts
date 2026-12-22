@@ -17,6 +17,12 @@ import { executeInProcessTool } from "./tools/execute.js";
 // as MCP tools to the model — only the transport (a network hop to a Go
 // service) is gone.
 
+// Kubernetes object names (k8s.io/apimachinery validation): a namespace is a
+// DNS-1123 label (at most 63 characters), a pod name a DNS-1123 subdomain (at
+// most 253, length checked separately).
+const DNS1123_LABEL = /^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$/;
+const DNS1123_SUBDOMAIN = /^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$/;
+
 export interface ParsedContext {
   namespace?: string;
   podNames?: string[];
@@ -151,15 +157,29 @@ When a user mentions a pod name, use the appropriate tool immediately. Do NOT as
 
   /**
    * Parse a JSON context string from the frontend into a typed object.
+   *
+   * The caller writes this blob, and getSystemPrompt interpolates both fields
+   * into the system prompt. So only values that are valid Kubernetes names
+   * get through: a namespace must be a DNS-1123 label and a pod name a
+   * DNS-1123 subdomain. Neither allows whitespace, quotes or punctuation
+   * beyond "-" and ".", so a value cannot close the quoted sentence it sits
+   * in or add instructions of its own. Anything else is dropped, not
+   * repaired.
    */
   static parseContext(contextStr?: string): ParsedContext | undefined {
     if (!contextStr) return undefined;
     try {
       const parsed = JSON.parse(contextStr);
-      return {
-        namespace: typeof parsed.namespace === "string" ? parsed.namespace : undefined,
-        podNames: Array.isArray(parsed.podNames) ? parsed.podNames : undefined,
-      };
+      const namespace =
+        typeof parsed.namespace === "string" && DNS1123_LABEL.test(parsed.namespace)
+          ? parsed.namespace
+          : undefined;
+      const podNames = Array.isArray(parsed.podNames)
+        ? parsed.podNames.filter(
+            (p: unknown): p is string => typeof p === "string" && p.length <= 253 && DNS1123_SUBDOMAIN.test(p)
+          )
+        : undefined;
+      return { namespace, podNames };
     } catch {
       return undefined;
     }
