@@ -24,6 +24,14 @@ permissions:
   packages: write
   pull-requests: write
 
+# A new push to a pull request (a Renovate rebase, most often) replaces the
+# commit the running build is for: cancel that build rather than let it finish
+# behind the queue. Renovate rebases every open pull request when main moves,
+# and without this each one kept two full builds queued.
+concurrency:
+  group: pr-build-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
 jobs:
   # Detect which components changed
   detect-changes:
