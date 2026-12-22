@@ -27,12 +27,27 @@ jobs:
     name: Merge green non-major Renovate PRs
     runs-on: ubuntu-latest
     steps:
+      # The sweep merges as kguardian-bot, the app Renovate and release-please
+      # already run as. It used an admin's personal access token until GitHub
+      # began rejecting that token; an app token is minted for each run, so
+      # there is nothing to renew.
+      - name: Generate Token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3
+        id: app-token
+        with:
+          app-id: "${{ secrets.ARX_GITHUB_APP_ID }}"
+          private-key: "${{ secrets.ARX_GITHUB_APP_PRIVATE_KEY }}"
+          # checks and statuses: read each PR's check results.
+          # workflows: Renovate's action bumps edit files under .github/workflows.
+          permission-checks: read
+          permission-contents: write
+          permission-pull-requests: write
+          permission-statuses: read
+          permission-workflows: write
+
       - name: Admin-merge eligible PRs
         env:
-          # Admin PAT: main's branch protection (code-owner review +
-          # last-push-approval) can only be bypassed by an admin merge, which
-          # the bot's own token cannot perform.
-          GH_TOKEN: ${{ secrets.KGUARDIAN_PAT }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
@@ -55,14 +70,26 @@ jobs:
             exit 0
           fi
           mapfile -t prs <<<"$eligible"
+          attempted=0
+          failed=0
           for pr in "${prs[@]}"; do
             # Every check must be passing (gh pr checks exits 0). Pending (8) or
             # failing (1) -> skip; the next scheduled run retries once CI settles.
             if gh pr checks "$pr" --repo "$REPO" >/dev/null 2>&1; then
               echo "Admin-merging Renovate PR #$pr"
-              gh pr merge "$pr" --repo "$REPO" --squash --admin --delete-branch \
-                || echo "::warning::merge failed for #$pr (conflict or race); will retry next run"
+              attempted=$((attempted + 1))
+              if ! gh pr merge "$pr" --repo "$REPO" --squash --admin --delete-branch; then
+                failed=$((failed + 1))
+                echo "::warning::merge failed for #$pr; will retry next run"
+              fi
             else
               echo "PR #$pr checks not all green yet; skipping"
             fi
           done
+          # One failed merge among several is a conflict or a race, and the next
+          # run retries it. Every attempt failing means the token is not allowed
+          # to merge, which would otherwise leave the job green and the PRs open.
+          if [ "$attempted" -gt 0 ] && [ "$failed" -eq "$attempted" ]; then
+            echo "::error::all $attempted merge attempts failed"
+            exit 1
+          fi
