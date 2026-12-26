@@ -426,7 +426,7 @@ fn lookup_batch(bufs: &mut BatchBuffers, map: &MapMut<'_>) -> Result<Option<RawE
         out_batch,
     } = bufs;
     let opts = libbpf_sys::bpf_map_batch_opts {
-        sz: std::mem::size_of::<libbpf_sys::bpf_map_batch_opts>() as libbpf_sys::size_t,
+        sz: std::mem::size_of::<libbpf_sys::bpf_map_batch_opts>() as libc::size_t,
         elem_flags: 0,
         flags: 0,
     };
