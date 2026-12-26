@@ -369,13 +369,16 @@ pub fn spawn(pool: DbPool) {
         info!("maintenance VACUUM disabled (BROKER_MAINTENANCE_VACUUM_ENABLED=false)");
         return;
     }
-    let Some(url) = std::env::var("DATABASE_URL")
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-    else {
-        warn!("DATABASE_URL unset; maintenance VACUUM not scheduled");
-        return;
+    let url = match crate::conn::database_url() {
+        Ok(Some(url)) => url,
+        Ok(None) => {
+            warn!("DATABASE_URL unset; maintenance VACUUM not scheduled");
+            return;
+        }
+        Err(e) => {
+            warn!("{e}; maintenance VACUUM not scheduled");
+            return;
+        }
     };
     let interval = interval();
     let threshold = dead_tuple_threshold();

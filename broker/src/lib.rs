@@ -78,7 +78,7 @@ pub use workload_profile::{
     get_workload_profile, get_workload_profile_diff, get_workload_profile_version,
     get_workload_profile_versions, get_workloads, spawn as spawn_workload_profile_snapshotter,
 };
-mod conn;
+pub(crate) mod conn;
 pub use conn::*;
 mod schema;
 pub use get::{

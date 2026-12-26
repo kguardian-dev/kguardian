@@ -318,6 +318,7 @@ dependencies = [
  "diesel_migrations",
  "dotenvy",
  "flate2",
+ "percent-encoding",
  "reqwest",
  "serde",
  "serde_json",
@@ -327,6 +328,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "url",
  "uuid",
 ]
 

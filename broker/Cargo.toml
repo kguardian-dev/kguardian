@@ -24,6 +24,8 @@ bench = false
 
 [dependencies]
 dotenvy = "0.15.7"
+# Sets the password from DB_PASSWORD_FILE into DATABASE_URL (conn.rs).
+url = "2.5"
 # Default features minus "cookies": the broker sets no cookies, and the
 # feature only pulls in the cookie crate (GHSA-8wcq-xq25-7fhm).
 actix-web = { version = "4.11", default-features = false, features = ["macros", "compress-brotli", "compress-gzip", "compress-zstd", "http2", "unicode", "compat", "ws"] }
@@ -59,3 +61,5 @@ flate2 = "1"
 # that actix-web's web::Query goes through internally, without
 # depending on a running web::App / TestServer.
 serde_urlencoded = "0.7"
+# Decodes the percent-encoded password in conn.rs tests.
+percent-encoding = "2"
