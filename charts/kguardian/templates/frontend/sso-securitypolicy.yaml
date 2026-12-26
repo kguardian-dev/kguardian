@@ -2,14 +2,19 @@
 # Gates the frontend HTTPRoute behind SSO via Envoy Gateway ext-auth ->
 # oauth2-proxy. Anonymous requests get 401 and are sent to sign in; the proxy
 # forwards the authenticated identity to the app as the headersToBackend below.
-# NOTE: the oauth2-proxy Service lives in another namespace, so a ReferenceGrant
-# in that namespace must allow SecurityPolicy + HTTPRoute from this release's
-# namespace (see UPGRADING.md).
+# NOTE: a SecurityPolicy only attaches to a targetRef in its OWN namespace
+# (Gateway API targetRefs are namespace-local), so this is rendered in the
+# HTTPRoute's namespace — frontend.sso.httpRouteNamespace, defaulting to the
+# release namespace. If the route lives elsewhere and this is left at the
+# default, the policy attaches to nothing and the frontend is served without
+# auth, so the two must match. The oauth2-proxy Service lives in another
+# namespace, so a ReferenceGrant in that namespace must allow SecurityPolicy
+# backendRefs from this SecurityPolicy's namespace (see UPGRADING.md).
 apiVersion: gateway.envoyproxy.io/v1alpha1
 kind: SecurityPolicy
 metadata:
   name: {{ include "kguardian.name" . }}-frontend-sso
-  namespace: {{ include "kguardian.namespace" . }}
+  namespace: {{ .Values.frontend.sso.httpRouteNamespace | default (include "kguardian.namespace" .) }}
   labels:
     {{- include "kguardian.labels" . | nindent 4 }}
 spec:
