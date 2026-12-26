@@ -5,13 +5,11 @@
 # same finding anywhere else still fails the scan. Findings that are real
 # but not fixed yet stay out of this file and remain open in code scanning:
 #
-#   KSV-0014 (checkov CKV_K8S_22) charts/kguardian/templates/database/deployment.yaml
-#     Postgres runs with a writable root filesystem; it needs emptyDirs for
-#     /var/run/postgresql and /tmp before readOnlyRootFilesystem can be set.
-#   checkov CKV_K8S_35, broker and database
-#     The DB password reaches both as an environment variable from the
-#     Secret, not as a mounted file (POSTGRES_PASSWORD_FILE and an
-#     equivalent for the broker).
+#   checkov CKV_K8S_35, broker
+#     The DB password reaches the broker as an environment variable from the
+#     Secret, interpolated into DATABASE_URL. It moves to a mounted file
+#     (DB_PASSWORD_FILE) once a broker release that reads one is the
+#     chart's default image.
 
 misconfigurations:
   # --- Controller DaemonSet ------------------------------------------------

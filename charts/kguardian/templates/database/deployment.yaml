@@ -139,11 +139,11 @@ spec:
           env:
             - name: POSTGRES_USER
               value: {{ .Values.database.user | quote }}
-            - name: POSTGRES_PASSWORD
-              valueFrom:
-                secretKeyRef:
-                  name: {{ include "kguardian.dbSecretName" . }}
-                  key: {{ .Values.database.passwordSecretKey }}
+            # The password is read from the mounted Secret, not passed as an
+            # environment variable (visible in the pod spec's resolved env and
+            # inherited by every child process). The image reads *_FILE.
+            - name: POSTGRES_PASSWORD_FILE
+              value: /var/run/secrets/kguardian/db/password
             - name: POSTGRES_DB
               value: {{ .Values.database.databaseName | quote }}
           livenessProbe:
@@ -181,7 +181,27 @@ spec:
             # https://github.com/docker-library/postgres/pull/1259
             - mountPath: /var/lib/postgresql
               name: db-data
+            - mountPath: /var/run/secrets/kguardian/db
+              name: db-password
+              readOnly: true
+            # Writable paths for a read-only root filesystem: the server's
+            # Unix socket and lock file, and scratch space.
+            - mountPath: /var/run/postgresql
+              name: run
+            - mountPath: /tmp
+              name: tmp
       volumes:
+        - name: db-password
+          secret:
+            secretName: {{ include "kguardian.dbSecretName" . }}
+            defaultMode: 0440
+            items:
+              - key: {{ .Values.database.passwordSecretKey }}
+                path: password
+        - name: run
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}
         - name: db-data
           {{- if .Values.database.persistence.enabled }}
           persistentVolumeClaim:
