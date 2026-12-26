@@ -69,7 +69,7 @@ jobs:
     # VM boots. Installing a provider first does not change that. Go back to
     # ubuntu-latest once the action names a real package, or with an apt pin
     # that leaves a single provider installable.
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 45
     steps:
       - name: Checkout
