@@ -50,7 +50,7 @@
   },
   "overrides": {
     "@tailwindcss/typography": {
-      "postcss-selector-parser": "^6.1.6"
+      "postcss-selector-parser": "^7.0.0"
     }
   }
 }
