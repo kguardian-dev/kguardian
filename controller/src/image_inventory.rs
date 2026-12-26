@@ -14,7 +14,8 @@
 //! without an apiserver.
 
 use k8s_openapi::api::core::v1::{
-    ContainerStatus, Pod, PodSecurityContext, SeccompProfile, SecurityContext,
+    AppArmorProfile, ContainerPort, ContainerStatus, Pod, PodSecurityContext, SELinuxOptions,
+    SeccompProfile, SecurityContext, Volume, WindowsSecurityContextOptions,
 };
 use serde::Serialize;
 use serde_derive::Deserialize;
@@ -81,6 +82,35 @@ pub struct ContainerSecurity {
     /// `seccompProfile.type`: `RuntimeDefault` | `Localhost` | `Unconfined`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seccomp_profile_type: Option<String>,
+    /// `ports[].hostPort` values in use. `Some` (possibly empty) from a
+    /// controller that reports the extended PSS fields.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_ports: Option<Vec<i32>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub se_linux_options: Option<SeLinuxOptions>,
+    /// `appArmorProfile.type`: `RuntimeDefault` | `Localhost` | `Unconfined`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_armor_profile: Option<String>,
+    /// `procMount`: `Default` | `Unmasked`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proc_mount: Option<String>,
+    /// `windowsOptions.hostProcess`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_process: Option<bool>,
+}
+
+/// A container or pod `seLinuxOptions`, reduced to the fields the PSS
+/// SELinux control evaluates.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeLinuxOptions {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    #[serde(default, rename = "type", skip_serializing_if = "Option::is_none")]
+    pub r#type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<String>,
 }
 
 /// One container's identity, as reported on `/pod/spec`.
@@ -192,6 +222,50 @@ pub struct PodSecurity {
     pub host_users: Option<bool>,
     #[serde(default)]
     pub security_context: PodSecurityFields,
+    /// Distinct pod volume source types (e.g. `hostPath`, `emptyDir`), sorted.
+    /// Only the type matters to the PSS hostPath and volume-type checks, and a
+    /// deduplicated set of the ~30 possible source types is inherently small,
+    /// so names are not carried. `Some` (possibly empty) from a controller
+    /// that reports the extended PSS fields; absent from an older one, so the
+    /// broker can tell "no volumes" from "not reported".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volume_types: Option<Vec<String>>,
+    /// Pod `securityContext.sysctls[].name`. `Some` (possibly empty) from a
+    /// controller that reports the extended PSS fields.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sysctls: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub se_linux_options: Option<SeLinuxOptions>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_armor_profile: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_process: Option<bool>,
+}
+
+/// The source type of a volume: the single key other than `name` in its
+/// serialised form. Returns `"unknown"` if that cannot be determined (which
+/// fails the Restricted volume-type check, the safe default).
+fn volume_source_type(v: &Volume) -> String {
+    match serde_json::to_value(v) {
+        Ok(serde_json::Value::Object(m)) => m
+            .keys()
+            .find(|k| k.as_str() != "name")
+            .cloned()
+            .unwrap_or_else(|| "unknown".to_string()),
+        _ => "unknown".to_string(),
+    }
+}
+
+/// The distinct source types among a pod's volumes, sorted. Deduplication
+/// bounds the list to the number of Kubernetes volume source types (~30) and
+/// keeps every type that is present, so a disallowed type can never be hidden
+/// by padding the spec with allowed ones.
+fn distinct_volume_types(vs: &[Volume]) -> Vec<String> {
+    vs.iter()
+        .map(volume_source_type)
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect()
 }
 
 /// A digest parsed out of an `imageID` or image reference.
@@ -339,6 +413,52 @@ fn seccomp_type(p: Option<&SeccompProfile>) -> Option<String> {
     p.map(|p| p.type_.clone()).filter(|t| !t.is_empty())
 }
 
+fn selinux_options(o: Option<&SELinuxOptions>) -> Option<SeLinuxOptions> {
+    let o = o?;
+    let reduced = SeLinuxOptions {
+        user: o.user.clone().filter(|s| !s.is_empty()),
+        role: o.role.clone().filter(|s| !s.is_empty()),
+        r#type: o.type_.clone().filter(|s| !s.is_empty()),
+        level: o.level.clone().filter(|s| !s.is_empty()),
+    };
+    (reduced != SeLinuxOptions::default()).then_some(reduced)
+}
+
+fn apparmor_type(o: Option<&AppArmorProfile>) -> Option<String> {
+    o.map(|o| o.type_.clone()).filter(|t| !t.is_empty())
+}
+
+/// Annotation key prefix for the pre-1.30 AppArmor mechanism, still honoured
+/// by the API server when the typed `appArmorProfile` field is unset.
+const APPARMOR_ANNOTATION_PREFIX: &str = "container.apparmor.security.beta.kubernetes.io/";
+
+/// Map a legacy AppArmor annotation value to the `appArmorProfile.type` it is
+/// equivalent to. An unrecognised value is passed through unchanged so the
+/// broker fails the check on it (fail closed) rather than treating it as
+/// unset.
+fn apparmor_from_annotation(v: &str) -> String {
+    match v.trim() {
+        "unconfined" => "Unconfined".to_string(),
+        "runtime/default" => "RuntimeDefault".to_string(),
+        s if s.starts_with("localhost/") => "Localhost".to_string(),
+        other => other.to_string(),
+    }
+}
+
+fn windows_host_process(o: Option<&WindowsSecurityContextOptions>) -> Option<bool> {
+    o.and_then(|o| o.host_process)
+}
+
+/// Non-zero `hostPort` values declared on a container's ports.
+fn host_ports_of(ports: Option<&[ContainerPort]>) -> Vec<i32> {
+    ports
+        .into_iter()
+        .flatten()
+        .filter_map(|p| p.host_port)
+        .filter(|&p| p > 0)
+        .collect()
+}
+
 /// Map a container's `securityContext` to the reported subset.
 pub fn container_security(sc: Option<&SecurityContext>) -> ContainerSecurity {
     let Some(sc) = sc else {
@@ -355,6 +475,13 @@ pub fn container_security(sc: Option<&SecurityContext>) -> ContainerSecurity {
         capabilities_add: caps.and_then(|c| c.add.clone()).unwrap_or_default(),
         capabilities_drop: caps.and_then(|c| c.drop.clone()).unwrap_or_default(),
         seccomp_profile_type: seccomp_type(sc.seccomp_profile.as_ref()),
+        // host_ports is container-level (not in securityContext); set by the
+        // caller, which has the container's ports.
+        host_ports: None,
+        se_linux_options: selinux_options(sc.se_linux_options.as_ref()),
+        app_armor_profile: apparmor_type(sc.app_armor_profile.as_ref()),
+        proc_mount: sc.proc_mount.clone().filter(|s| !s.is_empty()),
+        host_process: windows_host_process(sc.windows_options.as_ref()),
     }
 }
 
@@ -376,6 +503,7 @@ pub fn pod_security(pod: &Pod) -> PodSecurity {
     let Some(spec) = pod.spec.as_ref() else {
         return PodSecurity::default();
     };
+    let psc = spec.security_context.as_ref();
     PodSecurity {
         // `serviceAccount` is the deprecated alias; the API server fills
         // `serviceAccountName` from it, but read both for safety.
@@ -389,15 +517,38 @@ pub fn pod_security(pod: &Pod) -> PodSecurity {
         host_ipc: spec.host_ipc,
         host_network: spec.host_network,
         host_users: spec.host_users,
-        security_context: pod_security_fields(spec.security_context.as_ref()),
+        security_context: pod_security_fields(psc),
+        // Always Some from this controller (empty when the pod has no
+        // volumes), so the broker evaluates the volume checks rather than
+        // marking them unevaluated. The broker also treats this being present
+        // as the signal that the extended PSS fields below (sysctls, SELinux,
+        // AppArmor, host process, container ports) were reported, so they are
+        // always populated together here.
+        volume_types: Some(
+            spec.volumes
+                .as_deref()
+                .map(distinct_volume_types)
+                .unwrap_or_default(),
+        ),
+        sysctls: Some(
+            psc.and_then(|p| p.sysctls.as_ref())
+                .map(|ss| ss.iter().map(|s| s.name.clone()).collect())
+                .unwrap_or_default(),
+        ),
+        se_linux_options: selinux_options(psc.and_then(|p| p.se_linux_options.as_ref())),
+        app_armor_profile: apparmor_type(psc.and_then(|p| p.app_armor_profile.as_ref())),
+        host_process: windows_host_process(psc.and_then(|p| p.windows_options.as_ref())),
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn one_container(
     name: &str,
     kind: ContainerKind,
     image: Option<&str>,
     sc: Option<&SecurityContext>,
+    ports: Option<&[ContainerPort]>,
+    apparmor_annotation: Option<&str>,
     statuses: Option<&Vec<ContainerStatus>>,
 ) -> ContainerInventory {
     let image = image.unwrap_or_default().trim().to_string();
@@ -434,7 +585,21 @@ fn one_container(
         digest,
         digest_kind,
         repository,
-        security_context: container_security(sc),
+        security_context: {
+            let mut cs = container_security(sc);
+            // Only when in use: the broker gates the host-ports check on the
+            // pod-level volume-types signal, so an absent list here just means
+            // no host ports (not "old controller"). Keeps the wire quiet.
+            let hp = host_ports_of(ports);
+            cs.host_ports = (!hp.is_empty()).then_some(hp);
+            // Fall back to the pre-1.30 AppArmor annotation when the typed
+            // field is unset, so an annotation-only `unconfined` is not a
+            // silent pass.
+            if cs.app_armor_profile.is_none() {
+                cs.app_armor_profile = apparmor_annotation.map(apparmor_from_annotation);
+            }
+            cs
+        },
         state: Some(state),
         state_reason,
     }
@@ -448,6 +613,12 @@ pub fn pod_containers(pod: &Pod) -> Vec<ContainerInventory> {
         return Vec::new();
     };
     let status = pod.status.as_ref();
+    let annotations = pod.metadata.annotations.as_ref();
+    let apparmor_ann = |name: &str| {
+        annotations
+            .and_then(|a| a.get(&format!("{APPARMOR_ANNOTATION_PREFIX}{name}")))
+            .map(String::as_str)
+    };
     let mut out = Vec::new();
     for c in spec.init_containers.iter().flatten() {
         out.push(one_container(
@@ -455,6 +626,8 @@ pub fn pod_containers(pod: &Pod) -> Vec<ContainerInventory> {
             ContainerKind::Init,
             c.image.as_deref(),
             c.security_context.as_ref(),
+            c.ports.as_deref(),
+            apparmor_ann(&c.name),
             status.and_then(|s| s.init_container_statuses.as_ref()),
         ));
     }
@@ -464,6 +637,8 @@ pub fn pod_containers(pod: &Pod) -> Vec<ContainerInventory> {
             ContainerKind::Regular,
             c.image.as_deref(),
             c.security_context.as_ref(),
+            c.ports.as_deref(),
+            apparmor_ann(&c.name),
             status.and_then(|s| s.container_statuses.as_ref()),
         ));
     }
@@ -473,6 +648,8 @@ pub fn pod_containers(pod: &Pod) -> Vec<ContainerInventory> {
             ContainerKind::Ephemeral,
             c.image.as_deref(),
             c.security_context.as_ref(),
+            c.ports.as_deref(),
+            apparmor_ann(&c.name),
             status.and_then(|s| s.ephemeral_container_statuses.as_ref()),
         ));
     }
@@ -656,6 +833,11 @@ mod tests {
                 capabilities_add: vec!["NET_BIND_SERVICE".into()],
                 capabilities_drop: vec!["ALL".into()],
                 seccomp_profile_type: Some("RuntimeDefault".into()),
+                host_ports: None,
+                se_linux_options: None,
+                app_armor_profile: None,
+                proc_mount: None,
+                host_process: None,
             }
         );
 
@@ -711,6 +893,101 @@ mod tests {
         assert_eq!(v["securityContext"]["runAsNonRoot"], json!(true));
         // Unset fields are omitted, not sent as null.
         assert!(v.get("hostUsers").is_none());
+    }
+
+    #[test]
+    fn volumes_reduced_to_distinct_source_types() {
+        let p = pod(json!({
+            "metadata": {"name": "x"},
+            "spec": {
+                "volumes": [
+                    {"name": "cfg", "configMap": {"name": "c"}},
+                    {"name": "host", "hostPath": {"path": "/var/run/docker.sock"}},
+                    {"name": "scratch", "emptyDir": {}}
+                ],
+                "containers": [{"name": "a", "image": "a"}]
+            }
+        }));
+        let s = pod_security(&p);
+        let types = s.volume_types.expect("volume types reported");
+        // Sorted, distinct.
+        assert_eq!(types, vec!["configMap", "emptyDir", "hostPath"]);
+    }
+
+    #[test]
+    fn padding_cannot_hide_a_disallowed_volume_type() {
+        // Many emptyDir volumes plus one hostPath: deduplication by type keeps
+        // the hostPath, so the broker's hostPath / volume-type checks cannot be
+        // bypassed by padding the spec, and the list stays bounded.
+        let mut vols: Vec<serde_json::Value> = (0..1000)
+            .map(|i| json!({"name": format!("e{i}"), "emptyDir": {}}))
+            .collect();
+        vols.push(json!({"name": "escape", "hostPath": {"path": "/"}}));
+        let p = pod(json!({
+            "metadata": {"name": "x"},
+            "spec": {"volumes": vols, "containers": [{"name": "a", "image": "a"}]}
+        }));
+        let s = pod_security(&p);
+        let types = s.volume_types.expect("volume types reported");
+        assert_eq!(types, vec!["emptyDir", "hostPath"]);
+    }
+
+    #[test]
+    fn volume_types_reported_as_empty_not_absent() {
+        // A controller that supports the extended fields always sends Some, so
+        // the broker evaluates the checks rather than marking them unevaluated.
+        let p = pod(json!({
+            "metadata": {"name": "x"},
+            "spec": {"containers": [{"name": "a", "image": "a"}]}
+        }));
+        let s = pod_security(&p);
+        assert_eq!(s.volume_types, Some(vec![]));
+    }
+
+    #[test]
+    fn legacy_apparmor_annotation_feeds_the_profile() {
+        let p = pod(json!({
+            "metadata": {
+                "name": "x",
+                "annotations": {
+                    "container.apparmor.security.beta.kubernetes.io/a": "unconfined",
+                    "container.apparmor.security.beta.kubernetes.io/b": "localhost/my-profile"
+                }
+            },
+            "spec": {"containers": [
+                {"name": "a", "image": "a"},
+                {"name": "b", "image": "b"}
+            ]}
+        }));
+        let cs = pod_containers(&p);
+        let by = |n: &str| cs.iter().find(|c| c.name == n).unwrap();
+        assert_eq!(
+            by("a").security_context.app_armor_profile.as_deref(),
+            Some("Unconfined")
+        );
+        assert_eq!(
+            by("b").security_context.app_armor_profile.as_deref(),
+            Some("Localhost")
+        );
+    }
+
+    #[test]
+    fn typed_apparmor_field_wins_over_annotation() {
+        let p = pod(json!({
+            "metadata": {
+                "name": "x",
+                "annotations": {
+                    "container.apparmor.security.beta.kubernetes.io/a": "unconfined"
+                }
+            },
+            "spec": {"containers": [{"name": "a", "image": "a",
+                "securityContext": {"appArmorProfile": {"type": "RuntimeDefault"}}}]}
+        }));
+        let cs = pod_containers(&p);
+        assert_eq!(
+            cs[0].security_context.app_armor_profile.as_deref(),
+            Some("RuntimeDefault")
+        );
     }
 
     #[test]

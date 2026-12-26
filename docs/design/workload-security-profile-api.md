@@ -444,27 +444,41 @@ Rules follow the upstream PSS check list exactly: kubernetes.io/docs/concepts/se
 
 | id | level | evaluated? | rule (upstream) |
 |---|---|---|---|
-| `hostProcess` | baseline | no (field not ingested) | windowsOptions.hostProcess undefined/false |
+| `hostProcess` | baseline | yes, **if** the pod reported the extended fields | windowsOptions.hostProcess undefined/false (pod and container) |
 | `hostNamespaces` | baseline | yes, **if** the pod-level block was reported | hostNetwork, hostPID, hostIPC undefined/false |
 | `privileged` | baseline | yes | securityContext.privileged undefined/false |
 | `capabilitiesBaseline` | baseline | yes | capabilities.add only AUDIT_WRITE, CHOWN, DAC_OVERRIDE, FOWNER, FSETID, KILL, MKNOD, NET_BIND_SERVICE, SETFCAP, SETGID, SETPCAP, SETUID, SYS_CHROOT |
-| `hostPathVolumes` | baseline | **no** (volumes not ingested) | volumes[*].hostPath undefined |
-| `hostPorts` | baseline | no | ports[*].hostPort undefined/0 |
-| `hostProbesLifecycle` | baseline | no | probe/lifecycle httpGet/tcpSocket host undefined/"" (v1.34+) |
-| `appArmor` | baseline | no | appArmorProfile.type undefined/RuntimeDefault/Localhost |
-| `seLinux` | baseline | no | seLinuxOptions type in allowed set; user/role undefined |
-| `procMount` | baseline | no | procMount undefined/Default |
+| `hostPathVolumes` | baseline | yes, **if** the pod reported the extended fields | volumes[*].hostPath undefined |
+| `hostPorts` | baseline | yes, if reported | ports[*].hostPort undefined/0 (per container) |
+| `hostProbesLifecycle` | baseline | no (field not ingested) | probe/lifecycle httpGet/tcpSocket host undefined/"" (v1.34+) |
+| `appArmor` | baseline | yes, if reported | appArmorProfile.type (or legacy annotation) undefined/RuntimeDefault/Localhost (pod and container) |
+| `seLinux` | baseline | yes, if reported | seLinuxOptions type in allowed set; user/role undefined (pod and container) |
+| `procMount` | baseline | yes, if reported | procMount undefined/Default |
 | `seccompBaseline` | baseline | yes | seccompProfile.type not `Unconfined` (pod and container) |
-| `sysctls` | baseline | no | sysctls in the safe set |
-| `volumeTypes` | restricted | no | only configMap, csi, downwardAPI, emptyDir, ephemeral, persistentVolumeClaim, projected, secret |
+| `sysctls` | baseline | yes, if reported | sysctls in the safe set |
+| `volumeTypes` | restricted | yes, if reported | only configMap, csi, downwardAPI, emptyDir, ephemeral, image, persistentVolumeClaim, projected, secret |
 | `privilegeEscalation` | restricted | yes | allowPrivilegeEscalation == false (explicitly) |
 | `runAsNonRoot` | restricted | yes (see below) | container or pod runAsNonRoot == true |
 | `runAsUser` | restricted | yes | runAsUser non-zero or undefined (container and pod) |
 | `seccompRestricted` | restricted | yes (see below) | effective (container, else pod) seccompProfile.type is RuntimeDefault or Localhost |
 | `capabilitiesRestricted` | restricted | yes | capabilities.drop includes ALL; add only NET_BIND_SERVICE |
 
-- hostPath is **not** available and is reported as unevaluated, never as a pass. Linux is assumed. The
-  user-namespace relaxation of runAsNonRoot/runAsUser (alpha feature gate) is not applied.
+- **Extended fields** (distinct volume source types, container ports, sysctls,
+  SELinux/AppArmor/procMount/Windows options) are produced together by the controller. The broker uses
+  the pod `volumeTypes` field being present as the signal that they were all reported; when it is absent
+  (an older controller), `hostPathVolumes`, `volumeTypes`, `hostPorts`, `appArmor`, `seLinux`,
+  `procMount`, `sysctls` and `hostProcess` are added to `unevaluatedChecks` rather than silently passing
+  (fail closed). `hostProbesLifecycle` (an upstream v1.34+ control) is not yet ingested and is always
+  unevaluated. Linux is assumed. The user-namespace relaxation of runAsNonRoot/runAsUser (alpha feature
+  gate) is not applied.
+- **AppArmor** is read from the typed `appArmorProfile.type` field, falling back per container to the
+  pre-1.30 `container.apparmor.security.beta.kubernetes.io/<name>` annotation when the field is unset
+  (`unconfined`→Unconfined, `runtime/default`→RuntimeDefault, `localhost/*`→Localhost; an unrecognised
+  value is forwarded and fails the check). The control passes only for an unset, `RuntimeDefault` or
+  `Localhost` effective profile.
+- **Volumes** are reduced by the controller to the set of distinct source types (names are not carried),
+  so a disallowed type can never be hidden by padding the spec and the ingested data stays small. Every
+  wire-controlled list and string is hard-bounded by the broker's ingest sanitiser, fail closed.
 - **Missing pod-level block** (`pod.known: false`: empty or malformed in the inventory, e.g. an older
   controller): `hostNamespaces` is added to `unevaluatedChecks`, no pod-level check or finding is
   produced, and a container that leaves `runAsNonRoot` / `seccompProfile` to the pod is not failed on
@@ -489,9 +503,9 @@ From `GET /workloads/observability/DaemonSet/node-exporter/profile` -> 200 (capt
   "status": "risk",
   "coverage": {
     "level": "partial",
-    "fraction": 0.5,
+    "fraction": 0.94,
     "observedSince": "2026-09-20T02:17:01.219542Z",
-    "note": "9 of 18 PSS checks evaluated; volumes, ports, probes, AppArmor, SELinux, procMount, sysctls and hostProcess are not ingested"
+    "note": "17 of 18 PSS checks evaluated; probe/lifecycle host (hostProbesLifecycle) is not yet ingested, and other checks are unevaluated for any workload an older controller reported"
   },
   "reasons": [
     {
@@ -503,15 +517,7 @@ From `GET /workloads/observability/DaemonSet/node-exporter/profile` -> 200 (capt
   "level": "privileged",
   "levelConfidence": "confirmed",
   "unevaluatedChecks": [
-    "hostProcess",
-    "hostPathVolumes",
-    "hostPorts",
-    "hostProbesLifecycle",
-    "appArmor",
-    "seLinux",
-    "procMount",
-    "sysctls",
-    "volumeTypes"
+    "hostProbesLifecycle"
   ],
   "pod": {
     "known": true,

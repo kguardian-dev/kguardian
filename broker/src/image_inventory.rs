@@ -163,6 +163,12 @@ const MAX_REPOSITORY_LEN: usize = 512;
 const MAX_TAG_LEN: usize = 128;
 /// Short enum-like strings (seccomp type, capability names).
 const MAX_SHORT_LEN: usize = 64;
+/// Distinct volume source types kept (more than the ~30 that exist).
+const MAX_VOLUME_TYPES: usize = 32;
+/// Sysctl names kept per pod.
+const MAX_SYSCTLS: usize = 16;
+/// Host ports kept per container (the check only needs one to fail).
+const MAX_HOST_PORTS: usize = 64;
 
 // ---------------------------------------------------------------------
 // Ingest types
@@ -192,6 +198,35 @@ pub struct ContainerSecurity {
     pub capabilities_drop: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seccomp_profile_type: Option<String>,
+    /// `ports[].hostPort` values in use. `Some` (possibly empty) from a
+    /// controller that reports the extended PSS fields.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_ports: Option<Vec<i32>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub se_linux_options: Option<SeLinuxOptions>,
+    /// `appArmorProfile.type`: `RuntimeDefault` | `Localhost` | `Unconfined`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_armor_profile: Option<String>,
+    /// `procMount`: `Default` | `Unmasked`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proc_mount: Option<String>,
+    /// `windowsOptions.hostProcess`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_process: Option<bool>,
+}
+
+/// A container or pod `seLinuxOptions`, reduced to the fields the PSS
+/// SELinux control evaluates.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeLinuxOptions {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    #[serde(default, rename = "type", skip_serializing_if = "Option::is_none")]
+    pub r#type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<String>,
 }
 
 /// Pod securityContext subset.
@@ -229,6 +264,22 @@ pub struct PodSecurity {
     pub host_users: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub security_context: Option<PodSecurityFields>,
+    /// Distinct pod volume source types (e.g. `hostPath`, `emptyDir`). `Some`
+    /// (possibly empty) from a controller that reports the extended fields;
+    /// `None` from an older one, which is how `pod_security` decides whether
+    /// to evaluate the extended checks or report them unevaluated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volume_types: Option<Vec<String>>,
+    /// Pod `securityContext.sysctls[].name`. `Some` (possibly empty) from a
+    /// controller that reports the extended PSS fields.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sysctls: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub se_linux_options: Option<SeLinuxOptions>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_armor_profile: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_process: Option<bool>,
 }
 
 /// One entry of the posted `containers` list (controller
@@ -301,6 +352,57 @@ const DIGEST_KINDS: [&str; 3] = ["repo", "config", "pinned"];
 fn bounded(s: Option<String>, max: usize) -> Option<String> {
     s.map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty() && s.len() <= max)
+}
+
+/// Truncate a string field to `max` characters WITHOUT dropping it: an
+/// over-long value is trimmed to a (still non-allowed) value that fails its
+/// check, unlike [`bounded`] which returns `None` and could turn a disallowed
+/// value into "unset" (fail open). An empty result is treated as unset.
+fn clamped(s: Option<String>, max: usize) -> Option<String> {
+    s.map(|s| s.trim().chars().take(max).collect::<String>())
+        .filter(|s| !s.is_empty())
+}
+
+/// Deduplicate, clamp and cap a security-relevant type list (volume types,
+/// sysctls), keeping entries that are NOT in `allowed` first so the cap can
+/// never drop a disallowed value (fail closed). `Some` (even empty) is
+/// preserved so the caller's "reported" signal survives.
+fn bound_type_list(v: Option<Vec<String>>, allowed: &[&str], max: usize) -> Option<Vec<String>> {
+    v.map(|v| {
+        let mut items: Vec<String> = v
+            .into_iter()
+            .filter_map(|s| clamped(Some(s), MAX_SHORT_LEN))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        // false (disallowed) sorts before true (allowed); within each group
+        // the BTreeSet order (sorted) is preserved by the stable sort.
+        items.sort_by_key(|s| allowed.contains(&s.as_str()));
+        items.truncate(max);
+        items
+    })
+}
+
+/// Deduplicate and cap a host-port list. The check fails if any port is set,
+/// so keeping any subset when non-empty preserves the failure.
+fn bound_ports(v: Option<Vec<i32>>, max: usize) -> Option<Vec<i32>> {
+    v.map(|mut v| {
+        v.retain(|&p| p > 0);
+        v.sort_unstable();
+        v.dedup();
+        v.truncate(max);
+        v
+    })
+}
+
+/// A container or pod `seLinuxOptions` with each field clamped.
+fn sanitise_selinux(o: SeLinuxOptions) -> SeLinuxOptions {
+    SeLinuxOptions {
+        user: clamped(o.user, MAX_SHORT_LEN),
+        role: clamped(o.role, MAX_SHORT_LEN),
+        r#type: clamped(o.r#type, MAX_SHORT_LEN),
+        level: clamped(o.level, MAX_SHORT_LEN),
+    }
 }
 
 /// [`bounded`] for an image reference, repository or tag: also refused
@@ -385,10 +487,17 @@ fn bounded_list(v: Option<Vec<String>>) -> Option<Vec<String>> {
 }
 
 fn sanitise_container_security(sc: ContainerSecurity) -> ContainerSecurity {
+    // Every wire-controlled list and string is hard-bounded here (the trust
+    // boundary), fail closed, so a row's jsonb stays within
+    // WORKLOAD_CONTAINER_ROW_COST_BYTES regardless of what a controller posts.
     ContainerSecurity {
         capabilities_add: bounded_list(sc.capabilities_add),
         capabilities_drop: bounded_list(sc.capabilities_drop),
         seccomp_profile_type: bounded(sc.seccomp_profile_type, MAX_SHORT_LEN),
+        host_ports: bound_ports(sc.host_ports, MAX_HOST_PORTS),
+        se_linux_options: sc.se_linux_options.map(sanitise_selinux),
+        app_armor_profile: clamped(sc.app_armor_profile, MAX_SHORT_LEN),
+        proc_mount: clamped(sc.proc_mount, MAX_SHORT_LEN),
         ..sc
     }
 }
@@ -400,6 +509,14 @@ fn sanitise_pod_security(ps: PodSecurity) -> PodSecurity {
             seccomp_profile_type: bounded(sc.seccomp_profile_type, MAX_SHORT_LEN),
             ..sc
         }),
+        volume_types: bound_type_list(
+            ps.volume_types,
+            &crate::pod_security::RESTRICTED_ALLOWED_VOLUME_TYPES,
+            MAX_VOLUME_TYPES,
+        ),
+        sysctls: bound_type_list(ps.sysctls, &crate::pod_security::SAFE_SYSCTLS, MAX_SYSCTLS),
+        se_linux_options: ps.se_linux_options.map(sanitise_selinux),
+        app_armor_profile: clamped(ps.app_armor_profile, MAX_SHORT_LEN),
         ..ps
     }
 }
@@ -803,10 +920,13 @@ pub fn upsert_inventory(conn: &mut PgConnection, inv: &Inventory) -> Result<usiz
 /// well under 1 KiB serialised; charged at 1 KiB, the same figure as
 /// the similarly narrow audit rows (`read_budget::AUDIT_ROW_COST_BYTES`).
 pub const IMAGE_ROW_COST_BYTES: u64 = 1_024;
-/// Per `workload_containers` row: the two jsonb subsets are bounded by
-/// the sanitisers above (a few hundred bytes each in practice), so 2 KiB
-/// covers the row, its serialised form and the doubling transient.
-pub const WORKLOAD_CONTAINER_ROW_COST_BYTES: u64 = 2_048;
+/// Per `workload_containers` row: the two jsonb subsets are hard-bounded by
+/// the sanitisers above. `pod_security` now also carries the distinct volume
+/// types (<=32), sysctls (<=16) and the SELinux/AppArmor/host-process fields,
+/// and `security_context` the host ports (<=64) and those same fields, so the
+/// worst-case row is a few KiB. 4 KiB covers it, its serialised form and the
+/// doubling transient (matching `read_budget::POD_DETAIL_ROW_COST_BYTES`).
+pub const WORKLOAD_CONTAINER_ROW_COST_BYTES: u64 = 4_096;
 
 /// `GET /images` page size: default and hard cap.
 pub const IMAGES_DEFAULT_LIMIT: i64 = 100;

@@ -1259,7 +1259,7 @@ fn build_pod_security(
             Some(Level::Restricted) => reasons.push(reason(
                 "pss_unverified",
                 format!(
-                    "Every evaluated check passes restricted, but {} checks cannot be seen (e.g. hostPath), so restricted is not confirmed",
+                    "Every evaluated check passes restricted, but {} check(s) cannot be seen (e.g. probe/lifecycle host), so restricted is not confirmed",
                     analysis.unevaluated_checks.len()
                 ),
             )),
@@ -1305,7 +1305,7 @@ fn build_pod_security(
                 ),
                 observed_since: since.map(utc),
                 note: format!(
-                    "{evaluated} of {} PSS checks evaluated; volumes, ports, probes, AppArmor, SELinux, procMount, sysctls and hostProcess are not ingested",
+                    "{evaluated} of {} PSS checks evaluated; probe/lifecycle host (hostProbesLifecycle) is not yet ingested, and other checks are unevaluated for any workload an older controller reported",
                     pod_security::ALL_CHECKS.len()
                 ),
             },
