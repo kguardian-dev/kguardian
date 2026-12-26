@@ -1095,6 +1095,52 @@ mod live_tests {
         wp::build(&key, &s, chrono::Utc::now())
     }
 
+    // A pod-level AppArmor / SELinux / hostProcess regression must survive the
+    // snapshot round-trip in failing_of, which deserialises the pod view
+    // straight back into a PodSecurity. The extended fields therefore have to
+    // sit at the top of the view (not nested under securityContext) or they
+    // are silently lost and the regression goes undetected (fail open).
+    #[test]
+    fn pod_level_extended_regressions_survive_the_snapshot_round_trip() {
+        use crate::image_inventory::{ContainerSecurity, PodSecurity, SeLinuxOptions};
+        use crate::pod_security::{self, ContainerInput};
+        let bad = PodSecurity {
+            app_armor_profile: Some("Unconfined".into()),
+            host_process: Some(true),
+            se_linux_options: Some(SeLinuxOptions {
+                r#type: Some("container_runtime_t".into()),
+                ..Default::default()
+            }),
+            volume_types: Some(vec![]),
+            ..Default::default()
+        };
+        let input = ContainerInput {
+            name: "app".into(),
+            kind: "regular".into(),
+            source: "running",
+            digest: String::new(),
+            security: ContainerSecurity::default(),
+            observed_capabilities: None,
+            probed_capabilities: Vec::new(),
+            probed_omitted: Vec::new(),
+        };
+        let a = pod_security::analyse("Deployment", Some(&bad), &[input]);
+        // Build the snapshot exactly as workload_profile::snapshot_of does.
+        let ps = json!({
+            "pod": serde_json::to_value(&a.pod).unwrap(),
+            "containers": { "app": {
+                "kind": "regular",
+                "securityContext": serde_json::to_value(&a.containers[0].security_context).unwrap(),
+            }},
+        });
+        let (_, failing) = super::failing_of("Deployment", &ps).expect("has containers");
+        let checks: std::collections::BTreeSet<&str> =
+            failing.keys().map(|(_, c)| c.as_str()).collect();
+        assert!(checks.contains("appArmor"), "{checks:?}");
+        assert!(checks.contains("hostProcess"), "{checks:?}");
+        assert!(checks.contains("seLinux"), "{checks:?}");
+    }
+
     /// Through the real reads: no inventory is not evaluated; an image-only
     /// inventory with coverage is evaluated and clean; a memfd exec is a
     /// high drift item and a drift finding, and posture does not move.

@@ -201,6 +201,13 @@ pub struct SecurityContextView {
     pub capabilities_add: Option<Vec<String>>,
     pub capabilities_drop: Option<Vec<String>>,
     pub seccomp_profile_type: Option<String>,
+    // Extended PSS fields (#1533). Carried here so they enter the posture
+    // snapshot and its hash, and so drift detection sees a change in them.
+    pub host_ports: Option<Vec<i32>>,
+    pub se_linux_options: Option<SeLinuxOptions>,
+    pub app_armor_profile: Option<String>,
+    pub proc_mount: Option<String>,
+    pub host_process: Option<bool>,
 }
 
 impl From<&ContainerSecurity> for SecurityContextView {
@@ -215,6 +222,11 @@ impl From<&ContainerSecurity> for SecurityContextView {
             capabilities_add: c.capabilities_add.clone(),
             capabilities_drop: c.capabilities_drop.clone(),
             seccomp_profile_type: c.seccomp_profile_type.clone(),
+            host_ports: c.host_ports.clone(),
+            se_linux_options: c.se_linux_options.clone(),
+            app_armor_profile: c.app_armor_profile.clone(),
+            proc_mount: c.proc_mount.clone(),
+            host_process: c.host_process,
         }
     }
 }
@@ -245,6 +257,16 @@ pub struct PodView {
     pub host_ipc: Option<bool>,
     pub host_users: Option<bool>,
     pub security_context: PodSecurityContextView,
+    /// Extended PSS fields (#1533). Kept at the top level, mirroring the
+    /// ingest [`PodSecurity`] shape, so the posture snapshot round-trips back
+    /// into a `PodSecurity` for drift re-analysis (`profile_drift::failing_of`)
+    /// instead of silently losing them. `None` when an older controller did
+    /// not report them (the checks are then unevaluated).
+    pub volume_types: Option<Vec<String>>,
+    pub sysctls: Option<Vec<String>>,
+    pub se_linux_options: Option<SeLinuxOptions>,
+    pub app_armor_profile: Option<String>,
+    pub host_process: Option<bool>,
     /// Pod-level checks that fail (host namespaces, pod-level
     /// runAsNonRoot=false / runAsUser=0 / seccomp Unconfined).
     pub failing: Vec<FailingCheck>,
@@ -1302,6 +1324,11 @@ pub fn analyse(
                 fs_group: psc.fs_group,
                 seccomp_profile_type: psc.seccomp_profile_type,
             },
+            volume_types: pod.volume_types.clone(),
+            sysctls: pod.sysctls.clone(),
+            se_linux_options: pod.se_linux_options.clone(),
+            app_armor_profile: pod.app_armor_profile.clone(),
+            host_process: pod.host_process,
             failing: pod_failing,
         },
         containers: results,
@@ -1355,6 +1382,50 @@ mod tests {
             probed_capabilities: Vec::new(),
             probed_omitted: Vec::new(),
         }
+    }
+
+    #[test]
+    fn extended_fields_enter_the_posture_snapshot() {
+        // The drift/snapshot subsystem serialises PodView and
+        // SecurityContextView (see workload_profile::snapshot_of), so the
+        // extended PSS inputs must appear there, or a change in one of them
+        // (e.g. a hostPath volume added after the baseline) would not register
+        // as drift.
+        let pod = PodSecurity {
+            volume_types: Some(vec!["hostPath".into()]),
+            sysctls: Some(vec!["kernel.shm_rmid_forced".into()]),
+            app_armor_profile: Some("Unconfined".into()),
+            host_process: Some(true),
+            ..Default::default()
+        };
+        let csec = ContainerSecurity {
+            host_ports: Some(vec![80]),
+            app_armor_profile: Some("Unconfined".into()),
+            proc_mount: Some("Unmasked".into()),
+            host_process: Some(true),
+            ..Default::default()
+        };
+        let a = analyse("Deployment", Some(&pod), &[input("app", "c", csec)]);
+
+        // Pod-level extended fields sit at the top of the view, mirroring the
+        // ingest PodSecurity shape so the snapshot round-trips for drift.
+        let pv = serde_json::to_value(&a.pod).unwrap();
+        assert_eq!(pv["volumeTypes"], serde_json::json!(["hostPath"]));
+        assert_eq!(pv["sysctls"], serde_json::json!(["kernel.shm_rmid_forced"]));
+        assert_eq!(pv["appArmorProfile"], serde_json::json!("Unconfined"));
+        assert_eq!(pv["hostProcess"], serde_json::json!(true));
+        // The view must deserialise back into a PodSecurity with the same
+        // values, or drift re-analysis (profile_drift::failing_of) loses them.
+        let round: PodSecurity = serde_json::from_value(pv.clone()).unwrap();
+        assert_eq!(round.volume_types, Some(vec!["hostPath".to_string()]));
+        assert_eq!(round.app_armor_profile.as_deref(), Some("Unconfined"));
+        assert_eq!(round.host_process, Some(true));
+
+        let cv = serde_json::to_value(&a.containers[0].security_context).unwrap();
+        assert_eq!(cv["hostPorts"], serde_json::json!([80]));
+        assert_eq!(cv["appArmorProfile"], serde_json::json!("Unconfined"));
+        assert_eq!(cv["procMount"], serde_json::json!("Unmasked"));
+        assert_eq!(cv["hostProcess"], serde_json::json!(true));
     }
 
     #[test]

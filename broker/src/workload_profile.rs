@@ -5877,6 +5877,41 @@ mod tests {
         assert_eq!(d0["network"]["added"].as_array().unwrap().len(), 2);
     }
 
+    #[test]
+    fn drift_detects_a_new_volume_type() {
+        // A hostPath volume added after the baseline must register as drift:
+        // the extended PSS fields now live in the snapshot (and its hash), so
+        // a change in one of them is no longer invisible.
+        let snap = |types: Value| {
+            let mut c = container("app", restricted());
+            c.digests[0].pod_security = json!({ "volumeTypes": types });
+            build(
+                &key(),
+                &Sources {
+                    containers: vec![c],
+                    ..Default::default()
+                },
+                now(),
+            )
+            .snapshot
+        };
+        let base = snap(json!(["emptyDir"]));
+        let live = snap(json!(["emptyDir", "hostPath"]));
+        assert_ne!(
+            base, live,
+            "snapshot must change when a volume type is added"
+        );
+        let d = diff(&base, &live);
+        assert_eq!(d["podSecurity"]["changed"], json!(true));
+        let pod_fields = d["podSecurity"]["pod"].as_array().unwrap();
+        assert!(
+            pod_fields
+                .iter()
+                .any(|f| f["field"].as_str().unwrap_or("").starts_with("volumeTypes")),
+            "volumeTypes change not reported: {pod_fields:?}"
+        );
+    }
+
     // ---- drift (P2-5) ----------------------------------------------------
 
     fn drift_types(p: &Profile) -> Vec<&'static str> {

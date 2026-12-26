@@ -354,13 +354,47 @@ fn bounded(s: Option<String>, max: usize) -> Option<String> {
         .filter(|s| !s.is_empty() && s.len() <= max)
 }
 
-/// Truncate a string field to `max` characters WITHOUT dropping it: an
-/// over-long value is trimmed to a (still non-allowed) value that fails its
-/// check, unlike [`bounded`] which returns `None` and could turn a disallowed
-/// value into "unset" (fail open). An empty result is treated as unset.
+/// Replace control characters (NUL included) and the Unicode line/paragraph
+/// separators (U+2028/U+2029) with U+FFFD. Postgres rejects NUL in a `text`
+/// or `jsonb` value, so an un-neutralised NUL anywhere in the inventory would
+/// abort the whole ingest transaction and the pod's row (and its PSS checks)
+/// would never be stored; a line break would also split a value across lines
+/// in generated YAML. The character is replaced, never dropped, so a
+/// disallowed value cannot be silently turned into "unset" (fail open) — the
+/// replacement still fails its allow-list check. [`bounded_ref`] keeps its own
+/// drop-and-flag handling, since it must still recognise a malformed value.
+fn neutralise_controls(s: &str) -> String {
+    s.chars()
+        .map(|c| {
+            if c.is_control() || c == '\u{2028}' || c == '\u{2029}' {
+                '\u{FFFD}'
+            } else {
+                c
+            }
+        })
+        .collect()
+}
+
+/// Truncate a string field to `max` BYTES (at a char boundary) WITHOUT
+/// dropping it: an over-long value is trimmed to a (still non-allowed) value
+/// that fails its check, unlike [`bounded`] which returns `None` and could
+/// turn a disallowed value into "unset" (fail open). Control characters are
+/// neutralised, not dropped, for the same reason. Bounding by bytes (not
+/// characters) keeps the stored jsonb within its read-budget cost even for
+/// multi-byte input, where one character can be up to four bytes. An empty
+/// result is treated as unset.
 fn clamped(s: Option<String>, max: usize) -> Option<String> {
-    s.map(|s| s.trim().chars().take(max).collect::<String>())
-        .filter(|s| !s.is_empty())
+    s.map(|s| {
+        let mut out = String::new();
+        for c in neutralise_controls(s.trim()).chars() {
+            if out.len() + c.len_utf8() > max {
+                break;
+            }
+            out.push(c);
+        }
+        out
+    })
+    .filter(|s| !s.is_empty())
 }
 
 /// Deduplicate, clamp and cap a security-relevant type list (volume types,
@@ -475,15 +509,19 @@ pub fn render_malformed_metrics() -> String {
     out
 }
 
-fn bounded_list(v: Option<Vec<String>>) -> Option<Vec<String>> {
-    let mut out: Vec<String> = v?
-        .into_iter()
-        .filter_map(|s| bounded(Some(s), MAX_SHORT_LEN))
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
-    out.truncate(MAX_CAPABILITIES);
-    (!out.is_empty()).then_some(out)
+/// Deduplicate, clamp and cap a capability list. Uses [`bound_type_list`] so a
+/// disallowed capability is never dropped: `clamped` truncates each name by
+/// characters (it never drops one for being long, even after a control
+/// character expands to U+FFFD), and capabilities outside the baseline
+/// allow-list are kept first so the `MAX_CAPABILITIES` cap cannot drop a
+/// disallowed one (fail closed). "ALL" (the drop sentinel) is not in the
+/// allow-list, so it too survives the cap.
+fn bound_capabilities(v: Option<Vec<String>>) -> Option<Vec<String>> {
+    bound_type_list(
+        v,
+        &crate::pod_security::BASELINE_ALLOWED_CAPS,
+        MAX_CAPABILITIES,
+    )
 }
 
 fn sanitise_container_security(sc: ContainerSecurity) -> ContainerSecurity {
@@ -491,8 +529,8 @@ fn sanitise_container_security(sc: ContainerSecurity) -> ContainerSecurity {
     // boundary), fail closed, so a row's jsonb stays within
     // WORKLOAD_CONTAINER_ROW_COST_BYTES regardless of what a controller posts.
     ContainerSecurity {
-        capabilities_add: bounded_list(sc.capabilities_add),
-        capabilities_drop: bounded_list(sc.capabilities_drop),
+        capabilities_add: bound_capabilities(sc.capabilities_add),
+        capabilities_drop: bound_capabilities(sc.capabilities_drop),
         seccomp_profile_type: bounded(sc.seccomp_profile_type, MAX_SHORT_LEN),
         host_ports: bound_ports(sc.host_ports, MAX_HOST_PORTS),
         se_linux_options: sc.se_linux_options.map(sanitise_selinux),
@@ -920,13 +958,19 @@ pub fn upsert_inventory(conn: &mut PgConnection, inv: &Inventory) -> Result<usiz
 /// well under 1 KiB serialised; charged at 1 KiB, the same figure as
 /// the similarly narrow audit rows (`read_budget::AUDIT_ROW_COST_BYTES`).
 pub const IMAGE_ROW_COST_BYTES: u64 = 1_024;
-/// Per `workload_containers` row: the two jsonb subsets are hard-bounded by
-/// the sanitisers above. `pod_security` now also carries the distinct volume
-/// types (<=32), sysctls (<=16) and the SELinux/AppArmor/host-process fields,
-/// and `security_context` the host ports (<=64) and those same fields, so the
-/// worst-case row is a few KiB. 4 KiB covers it, its serialised form and the
-/// doubling transient (matching `read_budget::POD_DETAIL_ROW_COST_BYTES`).
-pub const WORKLOAD_CONTAINER_ROW_COST_BYTES: u64 = 4_096;
+/// Peak in-flight heap per `workload_containers` row. Both jsonb subsets are
+/// hard-bounded by the sanitisers above, and every string is capped by BYTES
+/// (not characters), so the worst case is deterministic even for multi-byte
+/// input. It is dominated by the two capability lists (`capabilitiesAdd` and
+/// `capabilitiesDrop`, each <=`MAX_CAPABILITIES` names of <=`MAX_SHORT_LEN`
+/// bytes); with `security_context`'s host ports / SELinux / AppArmor /
+/// procMount / host-process fields and `pod_security`'s volume types (<=32),
+/// sysctls (<=16) and SELinux / AppArmor / host-process fields, a maximal row
+/// serialises to ~14 KiB. 32 KiB covers that and the doubling transient (the
+/// previous 4 KiB did not — two full capability lists alone are ~8 KiB — which
+/// under-charged adversarial rows against the read budget). A test
+/// (`a_maximal_sanitised_row_fits_the_read_budget_cost`) pins this.
+pub const WORKLOAD_CONTAINER_ROW_COST_BYTES: u64 = 32_768;
 
 /// `GET /images` page size: default and hard cap.
 pub const IMAGES_DEFAULT_LIMIT: i64 = 100;
@@ -1533,6 +1577,130 @@ mod tests {
     }
 
     #[test]
+    fn control_characters_in_security_fields_are_neutralised_not_dropped() {
+        // A NUL cannot be stored in a Postgres text/jsonb value: left in place
+        // it would abort the whole inventory-ingest transaction. It (and other
+        // control characters / line separators) is replaced with U+FFFD, never
+        // dropped, so the value is stored and still fails its allow-list check.
+        assert_eq!(
+            clamped(Some("a\u{0}b\nc".into()), 64).as_deref(),
+            Some("a\u{FFFD}b\u{FFFD}c")
+        );
+        // An all-control value survives as replacement characters, not None.
+        assert_eq!(
+            clamped(Some("\u{0}\u{7}".into()), 64).as_deref(),
+            Some("\u{FFFD}\u{FFFD}")
+        );
+        let out = clamped(Some("x\u{0}\u{2028}y".into()), 64).unwrap();
+        assert!(!out
+            .chars()
+            .any(|c| c.is_control() || c == '\u{2028}' || c == '\u{2029}'));
+
+        // Through the SELinux sanitiser: the field is kept (so the check runs)
+        // with no control character left to abort the insert.
+        let sc = ContainerSecurity {
+            se_linux_options: Some(SeLinuxOptions {
+                user: Some("sysadm_u\u{0}".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let user = sanitise_container_security(sc)
+            .se_linux_options
+            .unwrap()
+            .user
+            .unwrap();
+        assert!(!user.contains('\u{0}') && user.contains('\u{FFFD}'));
+
+        // And through the capability sanitiser: an over-long disallowed
+        // capability is truncated (to MAX_SHORT_LEN bytes) and kept, never
+        // dropped, so it still fails the capabilities check — it does not
+        // silently vanish from the add list.
+        let long_disallowed = format!("{}\u{0}", "A".repeat(MAX_SHORT_LEN));
+        let caps =
+            bound_capabilities(Some(vec!["NET_ADMIN\u{0}".into(), long_disallowed])).unwrap();
+        assert_eq!(caps.len(), 2);
+        assert!(caps.iter().all(|c| !c.contains('\u{0}')));
+        assert!(caps.iter().all(|c| c.len() <= MAX_SHORT_LEN));
+        assert!(caps
+            .iter()
+            .all(|c| !crate::pod_security::BASELINE_ALLOWED_CAPS.contains(&c.as_str())));
+    }
+
+    #[test]
+    fn a_maximal_sanitised_row_fits_the_read_budget_cost() {
+        // A deliberately oversized securityContext / pod security: every string
+        // is longer than MAX_SHORT_LEN and every list longer than its cap, so
+        // after sanitising the row is at its true worst case. Its serialised
+        // size (times the doubling transient) must fit the per-row budget cost,
+        // or the read budget under-charges and an adversarial inventory can OOM
+        // the broker (cf. the /pod/traffic incident).
+        let long = format!("\u{0}{}", "Z".repeat(MAX_SHORT_LEN * 3));
+        // Distinct 64-byte names: the index prefix survives the byte-cap, so
+        // they do not collapse under dedup.
+        let many = |n: usize| -> Vec<String> {
+            (0..n)
+                .map(|i| format!("c{i:06}-{}", "Z".repeat(MAX_SHORT_LEN)))
+                .collect()
+        };
+        let sel = || SeLinuxOptions {
+            user: Some(long.clone()),
+            role: Some(long.clone()),
+            r#type: Some(long.clone()),
+            level: Some(long.clone()),
+        };
+        let sc = ContainerSecurity {
+            privileged: Some(true),
+            allow_privilege_escalation: Some(true),
+            run_as_non_root: Some(false),
+            run_as_user: Some(i64::MIN),
+            run_as_group: Some(i64::MIN),
+            read_only_root_filesystem: Some(false),
+            capabilities_add: Some(many(MAX_CAPABILITIES * 2)),
+            capabilities_drop: Some(many(MAX_CAPABILITIES * 2)),
+            seccomp_profile_type: Some(long.clone()),
+            host_ports: Some((0..MAX_HOST_PORTS as i32 * 2).map(|p| p + 1).collect()),
+            se_linux_options: Some(sel()),
+            app_armor_profile: Some(long.clone()),
+            proc_mount: Some(long.clone()),
+            host_process: Some(true),
+        };
+        let ps = PodSecurity {
+            service_account_name: Some(long.clone()),
+            automount_service_account_token: Some(true),
+            host_pid: Some(true),
+            host_ipc: Some(true),
+            host_network: Some(true),
+            host_users: Some(false),
+            security_context: Some(PodSecurityFields {
+                run_as_non_root: Some(false),
+                run_as_user: Some(i64::MIN),
+                run_as_group: Some(i64::MIN),
+                fs_group: Some(i64::MIN),
+                seccomp_profile_type: Some(long.clone()),
+            }),
+            volume_types: Some(many(MAX_VOLUME_TYPES * 2)),
+            sysctls: Some(many(MAX_SYSCTLS * 2)),
+            se_linux_options: Some(sel()),
+            app_armor_profile: Some(long.clone()),
+            host_process: Some(true),
+        };
+        let sc_len = serde_json::to_vec(&sanitise_container_security(sc))
+            .unwrap()
+            .len();
+        let ps_len = serde_json::to_vec(&sanitise_pod_security(ps))
+            .unwrap()
+            .len();
+        let total = (sc_len + ps_len) as u64;
+        assert!(
+            total * 2 <= WORKLOAD_CONTAINER_ROW_COST_BYTES,
+            "maximal row is {total} B serialised ({} B with the 2x transient), over the {} B budget cost",
+            total * 2,
+            WORKLOAD_CONTAINER_ROW_COST_BYTES
+        );
+    }
+
+    #[test]
     fn older_controller_without_the_field_writes_nothing() {
         let p = pod(Some("prod"), Some("Deployment"), Some("web"));
         assert_eq!(inventory_from_post(&p, None, None), Inventory::default());
@@ -1664,9 +1832,12 @@ mod tests {
         assert_eq!(inv.containers[1].image_digest, None);
         assert_eq!(inv.containers[2].image_digest, None);
         assert_eq!(inv.images.len(), 1);
+        // An empty capability is dropped, but an over-long one is truncated and
+        // KEPT, not dropped: a disallowed capability must never silently vanish
+        // from the add list (fail closed).
         assert_eq!(
             inv.containers[3].security_context,
-            json!({"capabilitiesAdd": ["NET_ADMIN"]})
+            json!({"capabilitiesAdd": ["NET_ADMIN", "Y".repeat(MAX_SHORT_LEN)]})
         );
         assert_eq!(inv.containers[0].pod_security, json!({}));
     }
