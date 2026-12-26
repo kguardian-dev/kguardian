@@ -1010,7 +1010,7 @@ Four checks, each a finding with `dimension: "drift"` and an entry in `drift.ite
 |---|---|---|
 | `tagMoved` | a current container's image **tag** (a reference without `@digest`) has resolved to more than one digest in the inventory (re-pushed tag, or nodes resolved it differently) | medium |
 | `imageChangedSinceExport` | a current container runs a digest the last export's snapshot did not have, or the container is new since that export. Needs an export record (a `POST .../export`, section 4) | medium |
-| `securityContextRegression` | a PSS check that passed in the baseline fails now, for a container that existed in the baseline or at pod level. Baseline = the last export when there is one, else the newest stored version whose podSecurity content differs from the live one | high if a baseline check newly fails, else medium |
+| `securityContextRegression` | a PSS check that passed in the baseline fails now, for a container that existed in the baseline or at pod level. Baseline = the last export when there is one, else the newest stored version whose podSecurity content differs from the live one. A check the baseline could **not** evaluate (e.g. an older snapshot that carried no volume data, so the extended checks were `unevaluated`) is not a regression — it is newly *evaluated*, not newly failing — so the first diff after the controller or the snapshot schema gains a check does not raise a false alarm | high if a baseline check newly fails, else medium |
 | `unshippedExecutable` (v1.7) | a current container, on a digest it runs now, executed or loaded a file its image did not ship as it ran: from the container's writable layer, from a memfd, or deleted while running (the runtime inventory's `unshipped` origins). Needs the runtime inventory; see `notEvaluated` | high for `writableLayer` or `memfd`, medium for `deleted` only |
 
 From `GET /workloads/payments/Deployment/checkout/profile` -> 200 (capture `profile-drift-payments-checkout-after-export.json`, `body.drift`):
@@ -1100,7 +1100,10 @@ From `GET /workloads/payments/Deployment/checkout/profile` -> 200 (capture `prof
   - `tagMoved`: `no_image_inventory`;
   - `imageChangedSinceExport`: `no_export` (never exported), `no_image_inventory`;
   - `securityContextRegression`: `no_baseline` (no export and no earlier version with different
-    podSecurity content), `no_container_data`;
+    podSecurity content), `no_container_data`, `baseline_unevaluated` (the comparison ran, but one or
+    more checks the baseline could not evaluate — e.g. an older snapshot with no volume data — were
+    excluded from the regression test; `securityContextRegression` is then reported as both evaluated
+    and here, so a newly-evaluated check is neither a false regression nor silently treated as clean);
   - `unshippedExecutable`: `no_inventory` (the controller reports no runtime inventory for the workload:
     mode off, excluded or opted out), `no_running_containers`, `no_runtime_data` (no coverage heartbeat
     for the container's running digest), `coverage_unavailable` (the database has no

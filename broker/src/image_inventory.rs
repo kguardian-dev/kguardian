@@ -153,6 +153,13 @@ pub const MAX_CONTAINERS_PER_POD: usize = 64;
 pub const MAX_TAGS_PER_IMAGE: i32 = 32;
 /// Capability names kept per add/drop list.
 const MAX_CAPABILITIES: usize = 64;
+/// Longest capability name kept. The longest real Linux capability name is
+/// `NET_BIND_SERVICE` (16 chars, the `CAP_` prefix stripped by Kubernetes), so
+/// 32 is generous headroom; an over-long junk name is truncated (still failing
+/// the check), not stored at full width. This caps the dominant term in both
+/// the per-row and the snapshot size: two 64-entry lists at `MAX_SHORT_LEN`
+/// alone are ~8 KiB a container.
+const MAX_CAP_LEN: usize = 32;
 /// Longest Kubernetes object name (DNS subdomain).
 const MAX_NAME_LEN: usize = 253;
 /// Longest image reference accepted.
@@ -386,11 +393,24 @@ fn neutralise_controls(s: &str) -> String {
 fn clamped(s: Option<String>, max: usize) -> Option<String> {
     s.map(|s| {
         let mut out = String::new();
+        // Bound by JSON-*serialised* width, not raw bytes: `"` and `\` each
+        // escape to two bytes, and that serialised form is what a row/snapshot
+        // costs against the read budget. Counting raw bytes would let a value
+        // of all quotes serialise to twice its cap and defeat the cost bound.
+        // Control characters are already mapped to U+FFFD (3 raw bytes, which
+        // serde emits verbatim), so `"` and `\` are the only expanding cases.
+        let mut width = 0usize;
         for c in neutralise_controls(s.trim()).chars() {
-            if out.len() + c.len_utf8() > max {
+            let w = if c == '"' || c == '\\' {
+                2
+            } else {
+                c.len_utf8()
+            };
+            if width + w > max {
                 break;
             }
             out.push(c);
+            width += w;
         }
         out
     })
@@ -401,11 +421,16 @@ fn clamped(s: Option<String>, max: usize) -> Option<String> {
 /// sysctls), keeping entries that are NOT in `allowed` first so the cap can
 /// never drop a disallowed value (fail closed). `Some` (even empty) is
 /// preserved so the caller's "reported" signal survives.
-fn bound_type_list(v: Option<Vec<String>>, allowed: &[&str], max: usize) -> Option<Vec<String>> {
+fn bound_type_list(
+    v: Option<Vec<String>>,
+    allowed: &[&str],
+    max: usize,
+    entry_len: usize,
+) -> Option<Vec<String>> {
     v.map(|v| {
         let mut items: Vec<String> = v
             .into_iter()
-            .filter_map(|s| clamped(Some(s), MAX_SHORT_LEN))
+            .filter_map(|s| clamped(Some(s), entry_len))
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
@@ -510,8 +535,8 @@ pub fn render_malformed_metrics() -> String {
 }
 
 /// Deduplicate, clamp and cap a capability list. Uses [`bound_type_list`] so a
-/// disallowed capability is never dropped: `clamped` truncates each name by
-/// characters (it never drops one for being long, even after a control
+/// disallowed capability is never dropped: `clamped` truncates each name to
+/// `MAX_CAP_LEN` bytes (it never drops one for being long, even after a control
 /// character expands to U+FFFD), and capabilities outside the baseline
 /// allow-list are kept first so the `MAX_CAPABILITIES` cap cannot drop a
 /// disallowed one (fail closed). "ALL" (the drop sentinel) is not in the
@@ -521,6 +546,7 @@ fn bound_capabilities(v: Option<Vec<String>>) -> Option<Vec<String>> {
         v,
         &crate::pod_security::BASELINE_ALLOWED_CAPS,
         MAX_CAPABILITIES,
+        MAX_CAP_LEN,
     )
 }
 
@@ -551,8 +577,14 @@ fn sanitise_pod_security(ps: PodSecurity) -> PodSecurity {
             ps.volume_types,
             &crate::pod_security::RESTRICTED_ALLOWED_VOLUME_TYPES,
             MAX_VOLUME_TYPES,
+            MAX_SHORT_LEN,
         ),
-        sysctls: bound_type_list(ps.sysctls, &crate::pod_security::SAFE_SYSCTLS, MAX_SYSCTLS),
+        sysctls: bound_type_list(
+            ps.sysctls,
+            &crate::pod_security::SAFE_SYSCTLS,
+            MAX_SYSCTLS,
+            MAX_SHORT_LEN,
+        ),
         se_linux_options: ps.se_linux_options.map(sanitise_selinux),
         app_armor_profile: clamped(ps.app_armor_profile, MAX_SHORT_LEN),
         ..ps
@@ -1613,7 +1645,7 @@ mod tests {
         assert!(!user.contains('\u{0}') && user.contains('\u{FFFD}'));
 
         // And through the capability sanitiser: an over-long disallowed
-        // capability is truncated (to MAX_SHORT_LEN bytes) and kept, never
+        // capability is truncated (to MAX_CAP_LEN bytes) and kept, never
         // dropped, so it still fails the capabilities check — it does not
         // silently vanish from the add list.
         let long_disallowed = format!("{}\u{0}", "A".repeat(MAX_SHORT_LEN));
@@ -1621,7 +1653,7 @@ mod tests {
             bound_capabilities(Some(vec!["NET_ADMIN\u{0}".into(), long_disallowed])).unwrap();
         assert_eq!(caps.len(), 2);
         assert!(caps.iter().all(|c| !c.contains('\u{0}')));
-        assert!(caps.iter().all(|c| c.len() <= MAX_SHORT_LEN));
+        assert!(caps.iter().all(|c| c.len() <= MAX_CAP_LEN));
         assert!(caps
             .iter()
             .all(|c| !crate::pod_security::BASELINE_ALLOWED_CAPS.contains(&c.as_str())));
@@ -1635,12 +1667,15 @@ mod tests {
         // size (times the doubling transient) must fit the per-row budget cost,
         // or the read budget under-charges and an adversarial inventory can OOM
         // the broker (cf. the /pod/traffic incident).
-        let long = format!("\u{0}{}", "Z".repeat(MAX_SHORT_LEN * 3));
-        // Distinct 64-byte names: the index prefix survives the byte-cap, so
-        // they do not collapse under dedup.
+        // Every value is made of `"` and `\`, which each escape to two bytes in
+        // JSON: if clamped() bounded raw bytes instead of serialised width, the
+        // sanitised row would serialise to twice its cap and blow the budget.
+        let long = format!("\u{0}{}", "\"\\".repeat(MAX_SHORT_LEN * 3));
+        // Distinct names: the index prefix survives the cap, so they do not
+        // collapse under dedup; the tail is all escaping characters.
         let many = |n: usize| -> Vec<String> {
             (0..n)
-                .map(|i| format!("c{i:06}-{}", "Z".repeat(MAX_SHORT_LEN)))
+                .map(|i| format!("c{i:06}{}", "\"\\".repeat(MAX_SHORT_LEN)))
                 .collect()
         };
         let sel = || SeLinuxOptions {
@@ -1832,12 +1867,12 @@ mod tests {
         assert_eq!(inv.containers[1].image_digest, None);
         assert_eq!(inv.containers[2].image_digest, None);
         assert_eq!(inv.images.len(), 1);
-        // An empty capability is dropped, but an over-long one is truncated and
-        // KEPT, not dropped: a disallowed capability must never silently vanish
-        // from the add list (fail closed).
+        // An empty capability is dropped, but an over-long one is truncated (to
+        // MAX_CAP_LEN) and KEPT, not dropped: a disallowed capability must never
+        // silently vanish from the add list (fail closed).
         assert_eq!(
             inv.containers[3].security_context,
-            json!({"capabilitiesAdd": ["NET_ADMIN", "Y".repeat(MAX_SHORT_LEN)]})
+            json!({"capabilitiesAdd": ["NET_ADMIN", "Y".repeat(MAX_CAP_LEN)]})
         );
         assert_eq!(inv.containers[0].pod_security, json!({}));
     }
