@@ -505,7 +505,7 @@ jobs:
       # expensive Rust job to run tests in the one environment where they
       # cannot fail. CI runs the harder of the two.
       postgres:
-        image: postgres:18
+        image: postgres:19
         env:
           POSTGRES_USER: kguardian
           POSTGRES_PASSWORD: kguardian

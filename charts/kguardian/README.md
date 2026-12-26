@@ -260,7 +260,7 @@ The following table lists the configurable parameters of the kguardian chart and
 | database.image.pullPolicy | string | `"IfNotPresent"` | PostgreSQL image pull policy |
 | database.image.repository | string | `"postgres"` | PostgreSQL container image repository |
 | database.image.sha | string | `""` | Overrides the image tag using SHA digest |
-| database.image.tag | string | `"18-alpine"` | PostgreSQL image tag (pinned; bump deliberately). @breaking 18-alpine: PostgreSQL major-version data dirs are not forward-compatible. Existing PG15 PersistentVolumeClaims must be migrated with pg_upgrade or dropped before upgrading. See charts/kguardian/UPGRADING.md. |
+| database.image.tag | string | `"19-alpine"` | PostgreSQL image tag (pinned; bump deliberately). @breaking 18-alpine: PostgreSQL major-version data dirs are not forward-compatible. Existing PG15 PersistentVolumeClaims must be migrated with pg_upgrade or dropped before upgrading. See charts/kguardian/UPGRADING.md. |
 | database.imagePullSecrets | list | `[]` | List of image pull secrets for private registries |
 | database.maxConnections | string | `""` | max_connections for the bundled PostgreSQL. Empty (the default) sizes it automatically: the image default of 100 until the broker could open more, i.e. (broker.replicaCount + rolling-update surge, 25% rounded up) x broker pool size + 13, then that number rounded up to a multiple of 10. An explicit value below that requirement refuses to render. Ignored with an external database, whose limit you must size by the same formula. |
 | database.name | string | `"kguardian-db"` | Object name for the in-cluster Database deployment / PVC / SA. Only used when `database.enabled=true`. |
