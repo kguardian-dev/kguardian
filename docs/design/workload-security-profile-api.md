@@ -534,6 +534,11 @@ From `GET /workloads/observability/DaemonSet/node-exporter/profile` -> 200 (capt
       "fsGroup": null,
       "seccompProfileType": null
     },
+    "volumeTypes": null,
+    "sysctls": null,
+    "seLinuxOptions": null,
+    "appArmorProfile": null,
+    "hostProcess": null,
     "failing": [
       {
         "check": "hostNamespaces",
@@ -566,7 +571,12 @@ From `GET /workloads/observability/DaemonSet/node-exporter/profile` -> 200 (capt
         "readOnlyRootFilesystem": true,
         "capabilitiesAdd": null,
         "capabilitiesDrop": null,
-        "seccompProfileType": null
+        "seccompProfileType": null,
+        "hostPorts": null,
+        "seLinuxOptions": null,
+        "appArmorProfile": null,
+        "procMount": null,
+        "hostProcess": null
       },
       "level": "baseline",
       "failing": [
