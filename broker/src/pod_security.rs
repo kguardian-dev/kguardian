@@ -30,7 +30,7 @@
 //! user-namespace relaxation of runAsNonRoot/runAsUser is behind an
 //! alpha feature gate upstream and is not applied.
 
-use crate::image_inventory::{ContainerSecurity, PodSecurity};
+use crate::image_inventory::{ContainerSecurity, PodSecurity, SeLinuxOptions};
 use serde::Serialize;
 use std::collections::BTreeSet;
 
@@ -58,18 +58,85 @@ pub const ALL_CHECKS: [(&str, Level); 18] = [
     ("capabilitiesRestricted", Level::Restricted),
 ];
 
-/// Checks whose fields the inventory does not carry.
-pub const UNEVALUATED: [&str; 9] = [
-    "hostProcess",
-    "hostPathVolumes",
-    "hostPorts",
-    "hostProbesLifecycle",
-    "appArmor",
-    "seLinux",
-    "procMount",
-    "sysctls",
-    "volumeTypes",
+/// Checks whose fields the inventory does not carry. Everything else left
+/// this list once the controller began reporting the extended PSS fields
+/// (volumes, container ports, sysctls, SELinux/AppArmor/procMount/Windows
+/// options); those are reported unevaluated per workload only when a given
+/// workload did not report them (an older controller). `hostProbesLifecycle`
+/// is an upstream v1.34+ control (probe/lifecycle handler `host` must be
+/// empty) whose fields are not yet ingested.
+pub const UNEVALUATED: [&str; 1] = ["hostProbesLifecycle"];
+
+/// Volume source types the PSS Restricted "Volume Types" control allows.
+/// Anything else (hostPath, nfs, gcePersistentDisk, …) fails it.
+pub const RESTRICTED_ALLOWED_VOLUME_TYPES: [&str; 9] = [
+    "configMap",
+    "csi",
+    "downwardAPI",
+    "emptyDir",
+    "ephemeral",
+    "image",
+    "persistentVolumeClaim",
+    "projected",
+    "secret",
 ];
+
+/// `appArmorProfile.type` values the PSS Baseline "AppArmor" control allows.
+/// Any other set value (Unconfined, or an unrecognised legacy-annotation
+/// value forwarded by the controller) fails it.
+pub const APPARMOR_ALLOWED_TYPES: [&str; 2] = ["RuntimeDefault", "Localhost"];
+
+/// The offending `appArmorProfile.type`, if it is set and not allowed.
+fn apparmor_violation(t: Option<&str>) -> Option<&str> {
+    match t.filter(|s| !s.is_empty()) {
+        Some(t) if !APPARMOR_ALLOWED_TYPES.contains(&t) => Some(t),
+        _ => None,
+    }
+}
+
+/// SELinux `type` values the PSS Baseline "SELinux" control allows. Any
+/// other type, or a non-empty `user` or `role`, fails it.
+pub const SELINUX_ALLOWED_TYPES: [&str; 4] = [
+    "container_t",
+    "container_init_t",
+    "container_kvm_t",
+    "container_engine_t",
+];
+
+/// Sysctl names the PSS Baseline "Sysctls" control allows. Any other name
+/// fails it.
+pub const SAFE_SYSCTLS: [&str; 10] = [
+    "kernel.shm_rmid_forced",
+    "net.ipv4.ip_local_port_range",
+    "net.ipv4.ip_unprivileged_port_start",
+    "net.ipv4.tcp_syncookies",
+    "net.ipv4.ping_group_range",
+    "net.ipv4.ip_local_reserved_ports",
+    "net.ipv4.tcp_keepalive_time",
+    "net.ipv4.tcp_fin_timeout",
+    "net.ipv4.tcp_keepalive_intvl",
+    "net.ipv4.tcp_keepalive_probes",
+];
+
+/// First PSS Baseline "SELinux" violation in these options, if any:
+/// a disallowed `type`, or a non-empty `user` or `role`.
+fn selinux_violation(o: &SeLinuxOptions) -> Option<String> {
+    if let Some(t) = o.r#type.as_deref().filter(|s| !s.is_empty()) {
+        if !SELINUX_ALLOWED_TYPES.contains(&t) {
+            return Some(format!(
+                "seLinuxOptions.type {t:?} is not permitted (allowed: {})",
+                SELINUX_ALLOWED_TYPES.join(", ")
+            ));
+        }
+    }
+    if o.user.as_deref().is_some_and(|s| !s.is_empty()) {
+        return Some("seLinuxOptions.user must be unset".into());
+    }
+    if o.role.as_deref().is_some_and(|s| !s.is_empty()) {
+        return Some("seLinuxOptions.role must be unset".into());
+    }
+    None
+}
 
 /// Baseline "Capabilities" allowed additions (upstream list).
 pub const BASELINE_ALLOWED_CAPS: [&str; 13] = [
@@ -332,6 +399,82 @@ pub fn check_pod(pod: &PodSecurity) -> Vec<FailingCheck> {
             "runAsUser must not be 0",
         ));
     }
+    // Volume checks, only when the controller reported the volume types.
+    if let Some(types) = pod.volume_types.as_ref() {
+        if types.iter().any(|t| t == "hostPath") {
+            out.push(fail(
+                "hostPathVolumes",
+                Level::Baseline,
+                "spec.volumes".into(),
+                json(&"hostPath"),
+                "hostPath volumes are not allowed",
+            ));
+        }
+        let disallowed: Vec<&str> = types
+            .iter()
+            .filter(|t| !RESTRICTED_ALLOWED_VOLUME_TYPES.contains(&t.as_str()))
+            .map(String::as_str)
+            .collect();
+        if !disallowed.is_empty() {
+            out.push(fail(
+                "volumeTypes",
+                Level::Restricted,
+                "spec.volumes".into(),
+                json(&disallowed),
+                &format!(
+                    "volume types not permitted by the Restricted profile: {}",
+                    disallowed.join(", ")
+                ),
+            ));
+        }
+    }
+    // Sysctls (Baseline): only the safe allow-list is permitted.
+    if let Some(sysctls) = pod.sysctls.as_ref() {
+        let unsafe_: Vec<&str> = sysctls
+            .iter()
+            .map(String::as_str)
+            .filter(|s| !SAFE_SYSCTLS.contains(s))
+            .collect();
+        if !unsafe_.is_empty() {
+            out.push(fail(
+                "sysctls",
+                Level::Baseline,
+                "spec.securityContext.sysctls".into(),
+                json(&unsafe_),
+                &format!("sysctls not in the safe set: {}", unsafe_.join(", ")),
+            ));
+        }
+    }
+    // SELinux (Baseline), pod level.
+    if let Some(msg) = pod.se_linux_options.as_ref().and_then(selinux_violation) {
+        out.push(fail(
+            "seLinux",
+            Level::Baseline,
+            "spec.securityContext.seLinuxOptions".into(),
+            json(&pod.se_linux_options),
+            &msg,
+        ));
+    }
+    // AppArmor (Baseline), pod level: unset, RuntimeDefault or Localhost only.
+    if let Some(bad) = apparmor_violation(pod.app_armor_profile.as_deref()) {
+        out.push(fail(
+            "appArmor",
+            Level::Baseline,
+            "spec.securityContext.appArmorProfile.type".into(),
+            json(&pod.app_armor_profile),
+            &format!("appArmorProfile.type {bad:?} must be unset, RuntimeDefault or Localhost"),
+        ));
+    }
+    // HostProcess (Baseline), pod level.
+    if pod.host_process == Some(true) {
+        out.push(fail(
+            "hostProcess",
+            Level::Baseline,
+            "spec.securityContext.windowsOptions.hostProcess".into(),
+            json(&pod.host_process),
+            "windowsOptions.hostProcess must be unset or false",
+        ));
+    }
     out
 }
 
@@ -469,6 +612,72 @@ pub fn check_container(
             p("capabilities.add"),
             json(&c.capabilities_add),
             "capabilities.add may only contain NET_BIND_SERVICE",
+        ));
+    }
+    // Baseline: Host Ports — no container may request a hostPort.
+    if let Some(ports) = c.host_ports.as_ref() {
+        let used: Vec<i32> = ports.iter().copied().filter(|&p| p > 0).collect();
+        if !used.is_empty() {
+            let list = match kind {
+                "init" => "initContainers",
+                "ephemeral" => "ephemeralContainers",
+                _ => "containers",
+            };
+            out.push(fail(
+                "hostPorts",
+                Level::Baseline,
+                format!("spec.{list}[{name}].ports[*].hostPort"),
+                json(&used),
+                &format!(
+                    "hostPort must not be set; in use: {}",
+                    used.iter()
+                        .map(|p| p.to_string())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            ));
+        }
+    }
+    // Baseline: SELinux, container level.
+    if let Some(msg) = c.se_linux_options.as_ref().and_then(selinux_violation) {
+        out.push(fail(
+            "seLinux",
+            Level::Baseline,
+            p("seLinuxOptions"),
+            json(&c.se_linux_options),
+            &msg,
+        ));
+    }
+    // Baseline: AppArmor, container level — unset/RuntimeDefault/Localhost.
+    if let Some(bad) = apparmor_violation(c.app_armor_profile.as_deref()) {
+        out.push(fail(
+            "appArmor",
+            Level::Baseline,
+            p("appArmorProfile.type"),
+            json(&c.app_armor_profile),
+            &format!("appArmorProfile.type {bad:?} must be unset, RuntimeDefault or Localhost"),
+        ));
+    }
+    // Baseline: /proc mount — must be unset or Default.
+    if let Some(pm) = c.proc_mount.as_deref().filter(|s| !s.is_empty()) {
+        if pm != "Default" {
+            out.push(fail(
+                "procMount",
+                Level::Baseline,
+                p("procMount"),
+                json(&c.proc_mount),
+                "procMount must be unset or Default",
+            ));
+        }
+    }
+    // Baseline: HostProcess (Windows), container level.
+    if c.host_process == Some(true) {
+        out.push(fail(
+            "hostProcess",
+            Level::Baseline,
+            p("windowsOptions.hostProcess"),
+            json(&c.host_process),
+            "windowsOptions.hostProcess must be unset or false",
         ));
     }
     out
@@ -1029,6 +1238,22 @@ pub fn analyse(
         }
     });
     let mut unevaluated: Vec<&'static str> = UNEVALUATED.to_vec();
+    // The extended PSS checks are evaluated only when the controller reported
+    // the extended fields. `volume_types` is populated together with all of
+    // them, so its absence (an older controller) means none were reported:
+    // mark them unevaluated rather than silently passing (fail closed).
+    if pod.volume_types.is_none() {
+        unevaluated.extend([
+            "hostPathVolumes",
+            "volumeTypes",
+            "hostPorts",
+            "appArmor",
+            "seLinux",
+            "procMount",
+            "sysctls",
+            "hostProcess",
+        ]);
+    }
     if !pod_known && !containers.is_empty() {
         unevaluated.push("hostNamespaces");
         if containers
@@ -1145,8 +1370,273 @@ mod tests {
         for u in UNEVALUATED {
             assert!(ALL_CHECKS.iter().any(|(c, _)| *c == u), "{u}");
         }
-        // hostPath is never evaluated: the inventory has no volumes.
-        assert!(UNEVALUATED.contains(&"hostPathVolumes"));
+        // Only hostProbesLifecycle (an upstream v1.34+ control) remains
+        // statically unevaluated; every other check is evaluated once the
+        // controller reports the extended PSS fields.
+        assert_eq!(UNEVALUATED, ["hostProbesLifecycle"]);
+    }
+
+    fn vt(types: &[&str]) -> Option<Vec<String>> {
+        Some(types.iter().map(|s| s.to_string()).collect())
+    }
+
+    #[test]
+    fn host_path_volume_fails_baseline_and_volume_types() {
+        let pod = PodSecurity {
+            volume_types: vt(&["emptyDir", "hostPath"]),
+            ..Default::default()
+        };
+        let f = check_pod(&pod);
+        assert!(ids(&f).contains(&"hostPathVolumes"));
+        // hostPath is also outside the Restricted allow-list.
+        assert!(ids(&f).contains(&"volumeTypes"));
+    }
+
+    #[test]
+    fn only_allowed_volume_types_pass() {
+        let pod = PodSecurity {
+            volume_types: vt(&[
+                "configMap",
+                "secret",
+                "emptyDir",
+                "projected",
+                "persistentVolumeClaim",
+            ]),
+            ..Default::default()
+        };
+        let f = check_pod(&pod);
+        assert!(!ids(&f).contains(&"hostPathVolumes"));
+        assert!(!ids(&f).contains(&"volumeTypes"));
+    }
+
+    #[test]
+    fn nfs_volume_fails_volume_types_only() {
+        let pod = PodSecurity {
+            volume_types: vt(&["nfs"]),
+            ..Default::default()
+        };
+        let f = check_pod(&pod);
+        assert!(!ids(&f).contains(&"hostPathVolumes"));
+        assert!(ids(&f).contains(&"volumeTypes"));
+    }
+
+    #[test]
+    fn reported_volumes_mark_checks_evaluated() {
+        let pod = PodSecurity {
+            volume_types: Some(vec![]),
+            ..Default::default()
+        };
+        let a = analyse(
+            "Deployment",
+            Some(&pod),
+            &[input("app", "container", restricted_sc())],
+        );
+        assert!(!a.unevaluated_checks.contains(&"hostPathVolumes"));
+        assert!(!a.unevaluated_checks.contains(&"volumeTypes"));
+    }
+
+    #[test]
+    fn absent_volumes_keep_checks_unevaluated() {
+        let pod = PodSecurity {
+            volume_types: None,
+            ..Default::default()
+        };
+        let a = analyse(
+            "Deployment",
+            Some(&pod),
+            &[input("app", "container", restricted_sc())],
+        );
+        assert!(a.unevaluated_checks.contains(&"hostPathVolumes"));
+        assert!(a.unevaluated_checks.contains(&"volumeTypes"));
+    }
+
+    const EXTENDED_CHECKS: [&str; 8] = [
+        "hostPathVolumes",
+        "volumeTypes",
+        "hostPorts",
+        "appArmor",
+        "seLinux",
+        "procMount",
+        "sysctls",
+        "hostProcess",
+    ];
+
+    #[test]
+    fn all_extended_checks_unevaluated_without_volumes() {
+        let pod = PodSecurity {
+            volume_types: None,
+            ..Default::default()
+        };
+        let a = analyse(
+            "Deployment",
+            Some(&pod),
+            &[input("app", "container", restricted_sc())],
+        );
+        for c in EXTENDED_CHECKS {
+            assert!(
+                a.unevaluated_checks.contains(&c),
+                "{c} should be unevaluated"
+            );
+        }
+    }
+
+    #[test]
+    fn all_extended_checks_evaluated_with_volumes() {
+        let pod = PodSecurity {
+            volume_types: Some(vec![]),
+            ..Default::default()
+        };
+        let a = analyse(
+            "Deployment",
+            Some(&pod),
+            &[input("app", "container", restricted_sc())],
+        );
+        for c in EXTENDED_CHECKS {
+            assert!(
+                !a.unevaluated_checks.contains(&c),
+                "{c} should be evaluated"
+            );
+        }
+    }
+
+    #[test]
+    fn host_ports_fail_baseline() {
+        let sc = ContainerSecurity {
+            host_ports: Some(vec![8080]),
+            ..restricted_sc()
+        };
+        assert!(one(sc).contains(&"hostPorts"));
+    }
+
+    #[test]
+    fn no_host_ports_pass() {
+        let sc = ContainerSecurity {
+            host_ports: Some(vec![]),
+            ..restricted_sc()
+        };
+        assert!(!one(sc).contains(&"hostPorts"));
+    }
+
+    #[test]
+    fn selinux_disallowed_type_user_role_fail() {
+        for opts in [
+            SeLinuxOptions {
+                r#type: Some("unconfined_t".into()),
+                ..Default::default()
+            },
+            SeLinuxOptions {
+                user: Some("system_u".into()),
+                ..Default::default()
+            },
+            SeLinuxOptions {
+                role: Some("sysadm_r".into()),
+                ..Default::default()
+            },
+        ] {
+            let sc = ContainerSecurity {
+                se_linux_options: Some(opts),
+                ..restricted_sc()
+            };
+            assert!(one(sc).contains(&"seLinux"));
+        }
+    }
+
+    #[test]
+    fn selinux_allowed_type_passes() {
+        let sc = ContainerSecurity {
+            se_linux_options: Some(SeLinuxOptions {
+                r#type: Some("container_t".into()),
+                level: Some("s0:c1,c2".into()),
+                ..Default::default()
+            }),
+            ..restricted_sc()
+        };
+        assert!(!one(sc).contains(&"seLinux"));
+    }
+
+    #[test]
+    fn apparmor_unconfined_fails_container_and_pod() {
+        let sc = ContainerSecurity {
+            app_armor_profile: Some("Unconfined".into()),
+            ..restricted_sc()
+        };
+        assert!(one(sc).contains(&"appArmor"));
+        let pod = PodSecurity {
+            app_armor_profile: Some("Unconfined".into()),
+            ..Default::default()
+        };
+        assert!(ids(&check_pod(&pod)).contains(&"appArmor"));
+    }
+
+    #[test]
+    fn apparmor_allows_runtimedefault_and_localhost_fails_unknown() {
+        for ok in ["RuntimeDefault", "Localhost"] {
+            let sc = ContainerSecurity {
+                app_armor_profile: Some(ok.into()),
+                ..restricted_sc()
+            };
+            assert!(!one(sc).contains(&"appArmor"), "{ok} should pass");
+        }
+        // An unrecognised value (e.g. a forwarded legacy annotation) fails.
+        let sc = ContainerSecurity {
+            app_armor_profile: Some("my-custom-profile".into()),
+            ..restricted_sc()
+        };
+        assert!(one(sc).contains(&"appArmor"));
+    }
+
+    #[test]
+    fn proc_mount_unmasked_fails_default_passes() {
+        let bad = ContainerSecurity {
+            proc_mount: Some("Unmasked".into()),
+            ..restricted_sc()
+        };
+        assert!(one(bad).contains(&"procMount"));
+        let ok = ContainerSecurity {
+            proc_mount: Some("Default".into()),
+            ..restricted_sc()
+        };
+        assert!(!one(ok).contains(&"procMount"));
+    }
+
+    #[test]
+    fn host_process_fails_container_and_pod() {
+        let sc = ContainerSecurity {
+            host_process: Some(true),
+            ..restricted_sc()
+        };
+        assert!(one(sc).contains(&"hostProcess"));
+        let pod = PodSecurity {
+            host_process: Some(true),
+            ..Default::default()
+        };
+        assert!(ids(&check_pod(&pod)).contains(&"hostProcess"));
+    }
+
+    #[test]
+    fn sysctls_unsafe_fails_safe_passes() {
+        let bad = PodSecurity {
+            sysctls: Some(vec!["kernel.msgmax".into()]),
+            ..Default::default()
+        };
+        assert!(ids(&check_pod(&bad)).contains(&"sysctls"));
+        let ok = PodSecurity {
+            sysctls: Some(vec!["net.ipv4.tcp_syncookies".into()]),
+            ..Default::default()
+        };
+        assert!(!ids(&check_pod(&ok)).contains(&"sysctls"));
+    }
+
+    #[test]
+    fn pod_selinux_role_fails() {
+        let pod = PodSecurity {
+            se_linux_options: Some(SeLinuxOptions {
+                role: Some("sysadm_r".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert!(ids(&check_pod(&pod)).contains(&"seLinux"));
     }
 
     #[test]
