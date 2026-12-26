@@ -377,6 +377,7 @@ The following table lists the configurable parameters of the kguardian chart and
 | frontend.sso.headersToExtAuth | list | `["cookie","authorization"]` | Request headers the gateway forwards to the proxy for the auth check |
 | frontend.sso.hostnames | list | `[]` | Hostnames for the /oauth2 auth-flow route — must match the app host |
 | frontend.sso.httpRouteName | string | `""` | Name of the HTTPRoute to protect (you or your gitops render the route) |
+| frontend.sso.httpRouteNamespace | string | `""` | Namespace of that HTTPRoute, and where the SecurityPolicy is rendered. A SecurityPolicy only attaches to a targetRef in its own namespace, so this must be the namespace the route lives in. Empty = the release namespace (kguardian.namespace). |
 | frontend.sso.oauth2Proxy | object | `{"authPath":"/oauth2/auth","name":"oauth2-proxy","namespace":"network-system","port":80}` | The identity-aware proxy providing ext-auth + the /oauth2 endpoints |
 | frontend.sso.oauth2Proxy.authPath | string | `"/oauth2/auth"` | ext-auth check path on the proxy |
 | frontend.sso.parentRefs | list | `[]` | Gateway parentRefs the /oauth2 route attaches to |

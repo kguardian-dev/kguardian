@@ -1668,6 +1668,11 @@ frontend:
     enabled: false
     # -- Name of the HTTPRoute to protect (you or your gitops render the route)
     httpRouteName: ""
+    # -- Namespace of that HTTPRoute, and where the SecurityPolicy is rendered.
+    # A SecurityPolicy only attaches to a targetRef in its own namespace, so
+    # this must be the namespace the route lives in. Empty = the release
+    # namespace (kguardian.namespace).
+    httpRouteNamespace: ""
     # -- Hostnames for the /oauth2 auth-flow route — must match the app host
     hostnames: []
     #  - kguardian.example.com
