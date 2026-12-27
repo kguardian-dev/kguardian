@@ -1,5 +1,22 @@
 # Changelog
 
+## [1.21.0](https://github.com/kguardian-dev/kguardian/compare/broker/v1.20.1...broker/v1.21.0) (2026-12-27)
+
+
+### Features
+
+* **chart:** harden defaults (non-root UID 65532, explicit namespaces, init container resources) ([#2163](https://github.com/kguardian-dev/kguardian/issues/2163)) ([62912a7](https://github.com/kguardian-dev/kguardian/commit/62912a7c0f0d0cf97d848b17860de527ecb72530))
+* evaluate the extended Pod Security Standards checks ([#2180](https://github.com/kguardian-dev/kguardian/issues/2180)) ([ff56e26](https://github.com/kguardian-dev/kguardian/commit/ff56e2620d3a96842a9c722efdfe5f47714f0618)), refs [#1533](https://github.com/kguardian-dev/kguardian/issues/1533)
+
+
+### Bug Fixes
+
+* **broker:** build the real binary in the image and get the test job passing again ([#2074](https://github.com/kguardian-dev/kguardian/issues/2074)) ([f991f61](https://github.com/kguardian-dev/kguardian/commit/f991f61e1bd510c781bb119e2812289d9cec4017))
+* **broker:** forward the peer pod identity to the audit evaluator ([#2084](https://github.com/kguardian-dev/kguardian/issues/2084)) ([f104e15](https://github.com/kguardian-dev/kguardian/commit/f104e154486e18c30885c9f08f1a042b690406e5)), refs [#2072](https://github.com/kguardian-dev/kguardian/issues/2072)
+* **broker:** neutralise control chars at ingest and cover the extended PSS checks in drift ([#2183](https://github.com/kguardian-dev/kguardian/issues/2183)) ([eb5f1ce](https://github.com/kguardian-dev/kguardian/commit/eb5f1ce6c829ebf4c54f2ae77aecc05fcf3a47ed)), refs [#1533](https://github.com/kguardian-dev/kguardian/issues/1533)
+* **broker:** size the snapshot read budget honestly and stop drift false-positives across a schema change ([#2185](https://github.com/kguardian-dev/kguardian/issues/2185)) ([c8fa438](https://github.com/kguardian-dev/kguardian/commit/c8fa438bf1458d6db6d4b40dac95ba86ff59ca2a)), refs [#1533](https://github.com/kguardian-dev/kguardian/issues/1533)
+* **deps:** resolve all open Dependabot alerts ([#2161](https://github.com/kguardian-dev/kguardian/issues/2161)) ([3afd735](https://github.com/kguardian-dev/kguardian/commit/3afd735b4a8daeae8efb007200b77db86fa307dd))
+
 ## [1.20.1](https://github.com/kguardian-dev/kguardian/compare/broker/v1.20.0...broker/v1.20.1) (2026-09-30)
 
 
