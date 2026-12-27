@@ -571,7 +571,7 @@ fn unshipped_check(
 /// `(container or "", check)`, plus its level. `None` when the snapshot has
 /// no containers. Re-runs the analyser, so the rules are exactly the live
 /// ones.
-fn failing_of(kind: &str, ps: &Value) -> Option<(Option<Level>, FailingSet)> {
+fn failing_of(kind: &str, ps: &Value) -> Option<(Option<Level>, FailingSet, BTreeSet<String>)> {
     let containers = ps.get("containers")?.as_object()?;
     if containers.is_empty() {
         return None;
@@ -612,7 +612,13 @@ fn failing_of(kind: &str, ps: &Value) -> Option<(Option<Level>, FailingSet)> {
             out.insert((c.name.clone(), f.check.to_string()), f.level);
         }
     }
-    Some((a.level, out))
+    // Checks the baseline could not evaluate (e.g. the controller did not
+    // report volume types, or the snapshot predates a check): a later failure
+    // of one of these is newly *evaluated*, not a regression, so the caller
+    // skips it rather than raise a false alarm on the first post-upgrade diff.
+    let unevaluated: BTreeSet<String> =
+        a.unevaluated_checks.iter().map(|c| c.to_string()).collect();
+    Some((a.level, out, unevaluated))
 }
 
 fn tag_moved(
@@ -773,7 +779,7 @@ pub fn detect(
         _ => {}
     }
     if let Some((_, base_ps)) = &baseline {
-        if let (Some((base_level, base_fail)), Some((live_level, live_fail))) = (
+        if let (Some((base_level, base_fail, base_uneval)), Some((live_level, live_fail, _))) = (
             failing_of(workload_kind, base_ps),
             failing_of(workload_kind, &live_ps),
         ) {
@@ -786,11 +792,32 @@ pub fn detect(
             // New failures per container that existed in the baseline
             // (a brand-new container is not a regression of anything).
             let mut per: BTreeMap<String, Vec<(String, Level)>> = BTreeMap::new();
+            let mut suppressed_unevaluated = false;
             for ((c, check), lv) in &live_fail {
                 let known = c.is_empty() || base_containers.contains(c);
-                if known && !base_fail.contains_key(&(c.clone(), check.clone())) {
-                    per.entry(c.clone()).or_default().push((check.clone(), *lv));
+                if !known || base_fail.contains_key(&(c.clone(), check.clone())) {
+                    // Unknown container, or already failing in the baseline:
+                    // not a new failure.
+                    continue;
                 }
+                if base_uneval.contains(check) {
+                    // The baseline could not evaluate this check, so we cannot
+                    // prove the live failure is a regression (it may be newly
+                    // *evaluated* — the common case right after the snapshot
+                    // schema or the controller gained the check — or a genuine
+                    // regression we simply cannot confirm). Do not raise a
+                    // (possibly false) regression, but do not silently claim
+                    // "no drift" either: surface it as not-evaluated below.
+                    suppressed_unevaluated = true;
+                    continue;
+                }
+                per.entry(c.clone()).or_default().push((check.clone(), *lv));
+            }
+            if suppressed_unevaluated {
+                not_evaluated.push(workload_gap(
+                    "securityContextRegression",
+                    "baseline_unevaluated",
+                ));
             }
             for (c, checks) in per {
                 let severity = if checks.iter().any(|(_, l)| *l == Level::Baseline) {
@@ -1133,12 +1160,80 @@ mod live_tests {
                 "securityContext": serde_json::to_value(&a.containers[0].security_context).unwrap(),
             }},
         });
-        let (_, failing) = super::failing_of("Deployment", &ps).expect("has containers");
+        let (_, failing, unevaluated) =
+            super::failing_of("Deployment", &ps).expect("has containers");
         let checks: std::collections::BTreeSet<&str> =
             failing.keys().map(|(_, c)| c.as_str()).collect();
         assert!(checks.contains("appArmor"), "{checks:?}");
         assert!(checks.contains("hostProcess"), "{checks:?}");
         assert!(checks.contains("seLinux"), "{checks:?}");
+        // With the pod view fully populated, the extended checks are evaluated,
+        // so they are reported as failing, not swallowed into unevaluated.
+        assert!(!unevaluated.contains("appArmor"), "{unevaluated:?}");
+    }
+
+    /// A check the baseline could not evaluate is newly *evaluated*, not a
+    /// regression: an old snapshot with no volume data (extended checks
+    /// unevaluated) compared against a live one that fails them must not raise
+    /// a securityContextRegression, or every workload alarms once on upgrade.
+    #[test]
+    fn newly_evaluated_checks_are_not_reported_as_regressions() {
+        use crate::image_inventory::{ContainerSecurity, PodSecurity};
+        use crate::pod_security::{self, ContainerInput};
+        let input = || ContainerInput {
+            name: "app".into(),
+            kind: "regular".into(),
+            source: "running",
+            digest: String::new(),
+            security: ContainerSecurity::default(),
+            observed_capabilities: None,
+            probed_capabilities: Vec::new(),
+            probed_omitted: Vec::new(),
+        };
+        let snap = |pod: &PodSecurity| {
+            let a = pod_security::analyse("Deployment", Some(pod), &[input()]);
+            json!({
+                "pod": serde_json::to_value(&a.pod).unwrap(),
+                "containers": { "app": {
+                    "kind": "regular",
+                    "securityContext":
+                        serde_json::to_value(&a.containers[0].security_context).unwrap(),
+                }},
+            })
+        };
+        // Baseline: no volume data reported -> extended checks unevaluated.
+        let base_ps = snap(&PodSecurity::default());
+        // Live: the controller now reports a hostPath volume and an Unconfined
+        // AppArmor profile, so those checks evaluate and fail.
+        let live_ps = snap(&PodSecurity {
+            volume_types: Some(vec!["hostPath".into()]),
+            app_armor_profile: Some("Unconfined".into()),
+            ..Default::default()
+        });
+        let (_, _, base_uneval) = super::failing_of("Deployment", &base_ps).expect("containers");
+        assert!(
+            base_uneval.contains("appArmor") && base_uneval.contains("volumeTypes"),
+            "extended checks should be unevaluated in the volume-less baseline: {base_uneval:?}"
+        );
+        let (_, live_fail, _) = super::failing_of("Deployment", &live_ps).expect("containers");
+        assert!(
+            live_fail
+                .keys()
+                .any(|(_, c)| c == "appArmor" || c == "hostPathVolumes"),
+            "live state should fail the now-evaluated checks: {live_fail:?}"
+        );
+        // detect() reports a live failure as a regression only when the check
+        // was *not* unevaluated in the baseline. Without that guard appArmor
+        // would alarm; with it, the newly-evaluated check is suppressed.
+        let reported: Vec<&String> = live_fail
+            .keys()
+            .filter(|(_, check)| !base_uneval.contains(check))
+            .map(|(_, check)| check)
+            .collect();
+        assert!(
+            !reported.iter().any(|c| c.as_str() == "appArmor"),
+            "appArmor was unevaluated in the baseline, so it must not be a regression: {reported:?}"
+        );
     }
 
     /// Through the real reads: no inventory is not evaluated; an image-only

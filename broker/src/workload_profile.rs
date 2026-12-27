@@ -106,10 +106,21 @@ pub const VERSIONS_MAX_LIMIT: i64 = 200;
 pub const LIST_ROW_COST_BYTES: u64 = 2_048;
 /// Per version-list row (no snapshot body).
 pub const VERSION_ROW_COST_BYTES: u64 = 1_024;
-/// One stored snapshot: syscall names (hundreds), up to
-/// NETWORK_PEERS_MAX rules and the container securityContexts, well under
-/// 128 KiB serialised; charged at that with the parse transient.
-pub const SNAPSHOT_COST_BYTES: u64 = 128 * 1_024;
+/// One stored posture snapshot, all four dimensions: up to
+/// [`WORKLOAD_CONTAINERS_MAX`] container securityContexts (the dominant term,
+/// each with two bounded capability lists), the pod view, up to
+/// [`NETWORK_RULES_MAX`] network rules, and the syscall-name list. Sized for
+/// the adversarial worst case (every bounded field at its cap) with the ~2x
+/// serde parse transient; `a_maximal_snapshot_fits_the_read_budget_costs`
+/// pins it. The old 128 KiB figure assumed a handful of small containers and
+/// badly under-charged a snapshot full of maxed securityContexts (the same
+/// OOM class as the per-row cost raised in #2183).
+pub const SNAPSHOT_COST_BYTES: u64 = 4 * 1_024 * 1_024;
+/// Just the `podSecurity` dimension of a snapshot, which is all the drift
+/// baselines (`RecentVersion` and the export baseline) hold in memory — the
+/// container securityContexts and the pod view, without the network/syscall/
+/// image dimensions. Charged per baseline; the same worst-case test pins it.
+pub const POD_SECURITY_SNAPSHOT_COST_BYTES: u64 = 3 * 1_024 * 1_024;
 /// One aggregated peer row.
 pub const PEER_ROW_COST_BYTES: u64 = 1_024;
 /// One signature result row: verdict, reason and up to
@@ -903,7 +914,15 @@ pub fn profile_charge_kib() -> u32 {
     .saturating_add(crate::profile_drift::runtime_charge_kib())
     .saturating_add(cost_kib(COMPUTE_ROWS_MAX + 1, 1_024))
     .saturating_add(cost_kib(AUDIT_POLICIES_MAX, 512))
-    .saturating_add(cost_kib(2, SNAPSHOT_COST_BYTES))
+    // Drift holds every recent baseline plus the export baseline in memory at
+    // once (podSecurity dimension only), and build() materialises the one live
+    // full snapshot. The old flat "2 snapshots" ignored the RECENT_VERSIONS
+    // baselines entirely.
+    .saturating_add(cost_kib(
+        crate::profile_drift::RECENT_VERSIONS + 1,
+        POD_SECURITY_SNAPSHOT_COST_BYTES,
+    ))
+    .saturating_add(cost_kib(1, SNAPSHOT_COST_BYTES))
     .saturating_add(cost_kib(
         crate::runtime_capabilities::CAP_READ_COST_ROWS,
         512,
@@ -4485,6 +4504,137 @@ mod tests {
             "capabilitiesDrop": ["ALL"], "seccompProfileType": "RuntimeDefault",
             "readOnlyRootFilesystem": true
         })
+    }
+
+    /// The read budget reserves the worst case, so SNAPSHOT_COST_BYTES and
+    /// POD_SECURITY_SNAPSHOT_COST_BYTES must cover a snapshot where every
+    /// bounded field is at its cap: WORKLOAD_CONTAINERS_MAX containers (the
+    /// visibility cap — a snapshot can hold as many as the workload-containers
+    /// read, so the snapshot cannot be bounded below that without drift going
+    /// blind to visible containers), each securityContext maxed, plus a maxed
+    /// pod view, NETWORK_RULES_MAX rules and a full syscall list. If these
+    /// under-charge, concurrent reads of adversarial snapshots can OOM the
+    /// broker (the under-count the "2 snapshots" charge used to hide).
+    #[test]
+    fn a_maximal_snapshot_fits_the_read_budget_costs() {
+        use crate::image_inventory::{
+            ContainerSecurity, PodSecurity, PodSecurityFields, SeLinuxOptions,
+        };
+        use crate::pod_security::{self, ContainerInput, SecurityContextView};
+        let s = |n: usize| "Z".repeat(n);
+        // Post-sanitise caps: MAX_CAPABILITIES (64) names at MAX_CAP_LEN (32 B).
+        let caps: Vec<String> = (0..64).map(|i| format!("C{i:02}{}", s(28))).collect();
+        let sel = || SeLinuxOptions {
+            user: Some(s(64)),
+            role: Some(s(64)),
+            r#type: Some(s(64)),
+            level: Some(s(64)),
+        };
+        let max_cs = ContainerSecurity {
+            privileged: Some(true),
+            allow_privilege_escalation: Some(true),
+            run_as_non_root: Some(false),
+            run_as_user: Some(i64::MIN),
+            run_as_group: Some(i64::MIN),
+            read_only_root_filesystem: Some(false),
+            capabilities_add: Some(caps.clone()),
+            capabilities_drop: Some(caps.clone()),
+            seccomp_profile_type: Some(s(64)),
+            host_ports: Some((1..=64).collect()),
+            se_linux_options: Some(sel()),
+            app_armor_profile: Some(s(64)),
+            proc_mount: Some(s(64)),
+            host_process: Some(true),
+        };
+        let view = SecurityContextView::from(&max_cs);
+        let container_entry = json!({ "kind": "regular", "securityContext": view });
+        let mut containers = serde_json::Map::new();
+        for i in 0..WORKLOAD_CONTAINERS_MAX {
+            containers.insert(format!("container-{i:04}"), container_entry.clone());
+        }
+        // The pod view exactly as snapshot_of builds it (failing stripped).
+        let max_pod = PodSecurity {
+            service_account_name: Some(s(253)),
+            automount_service_account_token: Some(true),
+            host_pid: Some(true),
+            host_ipc: Some(true),
+            host_network: Some(true),
+            host_users: Some(false),
+            security_context: Some(PodSecurityFields {
+                run_as_non_root: Some(false),
+                run_as_user: Some(i64::MIN),
+                run_as_group: Some(i64::MIN),
+                fs_group: Some(i64::MIN),
+                seccomp_profile_type: Some(s(64)),
+            }),
+            volume_types: Some((0..32).map(|i| format!("v{i:02}{}", s(60))).collect()),
+            sysctls: Some((0..16).map(|i| format!("s{i:02}{}", s(60))).collect()),
+            se_linux_options: Some(sel()),
+            app_armor_profile: Some(s(64)),
+            host_process: Some(true),
+        };
+        let a = pod_security::analyse(
+            "Deployment",
+            Some(&max_pod),
+            &[ContainerInput {
+                name: "c".into(),
+                kind: "regular".into(),
+                source: "running",
+                digest: String::new(),
+                security: max_cs.clone(),
+                observed_capabilities: None,
+                probed_capabilities: Vec::new(),
+                probed_omitted: Vec::new(),
+            }],
+        );
+        let mut pod = serde_json::to_value(&a.pod).unwrap();
+        if let Value::Object(m) = &mut pod {
+            m.remove("failing");
+        }
+        let pod_security = json!({ "level": a.level, "pod": pod, "containers": containers });
+
+        // podSecurity dimension (what the drift baselines hold).
+        let ps_len = serde_json::to_vec(&pod_security).unwrap().len() as u64;
+        assert!(
+            ps_len * 2 <= POD_SECURITY_SNAPSHOT_COST_BYTES,
+            "maximal podSecurity is {ps_len} B ({} B with transient), over the {} B baseline cost",
+            ps_len * 2,
+            POD_SECURITY_SNAPSHOT_COST_BYTES
+        );
+
+        // Full snapshot: add maxed network, syscalls and images dimensions.
+        let network = json!({
+            "rules": (0..NETWORK_RULES_MAX).map(|_| json!({
+                "direction": "egress", "protocol": "TCP", "port": 65535u32,
+                // A peer identity string at a generous width.
+                "peer": format!("ns/{}/pod/{}", s(63), s(63)),
+            })).collect::<Vec<_>>(),
+        });
+        let syscalls = json!({
+            "syscalls": (0..512).map(|i| format!("syscall_{i:04}")).collect::<Vec<_>>(),
+            "captureLevel": "all",
+            "cr": { "name": s(253), "defaultAction": "SCMP_ACT_ERRNO", "hash": s(71) },
+        });
+        let mut images = serde_json::Map::new();
+        for i in 0..WORKLOAD_CONTAINERS_MAX {
+            images.insert(
+                format!("container-{i:04}"),
+                json!([format!("sha256:{}", s(64))]),
+            );
+        }
+        let snap = json!({
+            "podSecurity": pod_security,
+            "images": { "containers": images },
+            "syscalls": syscalls,
+            "network": network,
+        });
+        let snap_len = serde_json::to_vec(&snap).unwrap().len() as u64;
+        assert!(
+            snap_len * 2 <= SNAPSHOT_COST_BYTES,
+            "maximal snapshot is {snap_len} B ({} B with transient), over the {} B cost",
+            snap_len * 2,
+            SNAPSHOT_COST_BYTES
+        );
     }
 
     fn net(dir: &str, port: &str, kind: Option<&str>, wl: Option<&str>, ip: &str) -> NetRow {
