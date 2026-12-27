@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.12.1](https://github.com/kguardian-dev/kguardian/compare/advisor/v1.12.0...advisor/v1.12.1) (2026-12-27)
+
+
+### Bug Fixes
+
+* **advisor:** generate a policy for a pod at the broker's traffic row ceiling ([#2080](https://github.com/kguardian-dev/kguardian/issues/2080)) ([4ce2163](https://github.com/kguardian-dev/kguardian/commit/4ce2163d913ac8271e10cd975848fd0f2ed7de39)), refs [#1486](https://github.com/kguardian-dev/kguardian/issues/1486)
+* **deps:** update kubernetes monorepo to v0.37.2 ([#2036](https://github.com/kguardian-dev/kguardian/issues/2036)) ([a7aa15b](https://github.com/kguardian-dev/kguardian/commit/a7aa15b3af24e1f951f1b1912786b38acf5f3fce))
+* resolve code-scanning alerts (Go x/net + x/text, llm-bridge prompt injection) ([#2162](https://github.com/kguardian-dev/kguardian/issues/2162)) ([941e878](https://github.com/kguardian-dev/kguardian/commit/941e8780159fe6b3787cc6a9a03282df8b0ad848))
+* use the stored workload selector in every generator and say what each selector is built from ([#2085](https://github.com/kguardian-dev/kguardian/issues/2085)) ([c36d334](https://github.com/kguardian-dev/kguardian/commit/c36d334d697784068bfe8d9117821bc8317e9a78)), refs [#1494](https://github.com/kguardian-dev/kguardian/issues/1494)
+
 ## [1.12.0](https://github.com/kguardian-dev/kguardian/compare/advisor/v1.11.4...advisor/v1.12.0) (2026-10-01)
 
 
