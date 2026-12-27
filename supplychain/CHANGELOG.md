@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.2.3](https://github.com/kguardian-dev/kguardian/compare/supplychain/v0.2.2...supplychain/v0.2.3) (2026-12-27)
+
+
+### Bug Fixes
+
+* **deps:** update kubernetes monorepo to v0.37.2 ([#2036](https://github.com/kguardian-dev/kguardian/issues/2036)) ([a7aa15b](https://github.com/kguardian-dev/kguardian/commit/a7aa15b3af24e1f951f1b1912786b38acf5f3fce))
+* **deps:** update module github.com/prometheus/client_golang to v1.25.0 ([#1961](https://github.com/kguardian-dev/kguardian/issues/1961)) ([a57f7bc](https://github.com/kguardian-dev/kguardian/commit/a57f7bc6cf816cfbe8907ab2b28ab093f5bef55d))
+* **deps:** update module github.com/sigstore/sigstore to v1.11.1 ([#1993](https://github.com/kguardian-dev/kguardian/issues/1993)) ([3cc2506](https://github.com/kguardian-dev/kguardian/commit/3cc2506c7f8a34e7564f80c5a11e4b2dfc90d432))
+* **deps:** update module github.com/sigstore/sigstore to v1.11.2 ([#2044](https://github.com/kguardian-dev/kguardian/issues/2044)) ([eb37d0c](https://github.com/kguardian-dev/kguardian/commit/eb37d0c11205e2e6b35870fc58a1e11941b8ca9d))
+* **deps:** update module github.com/sigstore/sigstore to v1.11.3 ([#2057](https://github.com/kguardian-dev/kguardian/issues/2057)) ([5822dfc](https://github.com/kguardian-dev/kguardian/commit/5822dfc73c5fe8f82f1342b165f823bfba1fba4d))
+* **deps:** update module github.com/sigstore/sigstore to v1.11.4 ([#2127](https://github.com/kguardian-dev/kguardian/issues/2127)) ([624ccb4](https://github.com/kguardian-dev/kguardian/commit/624ccb4957b18eb6c81395423d9fce848b356279))
+* **deps:** update module github.com/sigstore/sigstore-go to v1.4.0 ([#2040](https://github.com/kguardian-dev/kguardian/issues/2040)) ([21016b7](https://github.com/kguardian-dev/kguardian/commit/21016b7e7f7566c7a9bc5c4c25d4d482db6abced))
+* **deps:** update module github.com/theupdateframework/go-tuf/v2 to v2.6.0 ([#2145](https://github.com/kguardian-dev/kguardian/issues/2145)) ([793c9f4](https://github.com/kguardian-dev/kguardian/commit/793c9f45aef2e8d39ef3890196e2e98b5d593f03))
+* resolve code-scanning alerts (Go x/net + x/text, llm-bridge prompt injection) ([#2162](https://github.com/kguardian-dev/kguardian/issues/2162)) ([941e878](https://github.com/kguardian-dev/kguardian/commit/941e8780159fe6b3787cc6a9a03282df8b0ad848))
+
 ## [0.2.2](https://github.com/kguardian-dev/kguardian/compare/supplychain/v0.2.1...supplychain/v0.2.2) (2026-09-30)
 
 
