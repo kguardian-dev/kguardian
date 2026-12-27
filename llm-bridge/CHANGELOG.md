@@ -1,5 +1,30 @@
 # Changelog
 
+## [1.13.3](https://github.com/kguardian-dev/kguardian/compare/llm-bridge/v1.13.2...llm-bridge/v1.13.3) (2026-12-27)
+
+
+### Bug Fixes
+
+* **deps:** resolve all open Dependabot alerts ([#2161](https://github.com/kguardian-dev/kguardian/issues/2161)) ([3afd735](https://github.com/kguardian-dev/kguardian/commit/3afd735b4a8daeae8efb007200b77db86fa307dd))
+* **deps:** update dependency @anthropic-ai/sdk to ^0.132.0 ([#1953](https://github.com/kguardian-dev/kguardian/issues/1953)) ([fa88b30](https://github.com/kguardian-dev/kguardian/commit/fa88b301bbe11e432ab7cfd64ef582424571da8b))
+* **deps:** update dependency @anthropic-ai/sdk to ^0.133.0 ([#1972](https://github.com/kguardian-dev/kguardian/issues/1972)) ([7d192bf](https://github.com/kguardian-dev/kguardian/commit/7d192bf6ff8bd9a83df89df7ced14c57d8f6414b))
+* **deps:** update dependency @anthropic-ai/sdk to ^0.134.0 ([#1994](https://github.com/kguardian-dev/kguardian/issues/1994)) ([200a766](https://github.com/kguardian-dev/kguardian/commit/200a766138db8748a802304e0eb802ef873bd264))
+* **deps:** update dependency @anthropic-ai/sdk to ^0.135.0 ([#1999](https://github.com/kguardian-dev/kguardian/issues/1999)) ([69c6bd9](https://github.com/kguardian-dev/kguardian/commit/69c6bd9ff721f45fe5a8c8236aa00d5f8ecd3fce))
+* **deps:** update dependency @anthropic-ai/sdk to ^0.136.0 ([#2012](https://github.com/kguardian-dev/kguardian/issues/2012)) ([f2740bb](https://github.com/kguardian-dev/kguardian/commit/f2740bb9144ebad63df95e619b1590b715e611cb))
+* **deps:** update dependency @anthropic-ai/sdk to ^0.137.0 ([#2013](https://github.com/kguardian-dev/kguardian/issues/2013)) ([9b77a8e](https://github.com/kguardian-dev/kguardian/commit/9b77a8e4e10ab87de1ac75635fb4307086e0db59))
+* **deps:** update dependency @anthropic-ai/sdk to v1 ([#2018](https://github.com/kguardian-dev/kguardian/issues/2018)) ([789fda9](https://github.com/kguardian-dev/kguardian/commit/789fda9fe08c0b99b6fea759ad1f6e3304116c3e))
+* **llm-bridge:** bound the chat model id, add an optional model allowlist and drop caller system turns ([#2078](https://github.com/kguardian-dev/kguardian/issues/2078)) ([c1d023e](https://github.com/kguardian-dev/kguardian/commit/c1d023ed16bd1aab0a2f0cd4af4560c0a547e8c7))
+* **llm-bridge:** make generate_seccomp_profile read the broker's response and report capture completeness ([#2079](https://github.com/kguardian-dev/kguardian/issues/2079)) ([4bba7eb](https://github.com/kguardian-dev/kguardian/commit/4bba7eb050b3913905f6c641b400b852ea59dd49))
+* **llm-bridge:** require a bearer token on the chat route when CHAT_AUTH_TOKEN is set ([#2077](https://github.com/kguardian-dev/kguardian/issues/2077)) ([25fac67](https://github.com/kguardian-dev/kguardian/commit/25fac67601aa37e8237fe7d186913600e655b481))
+* resolve code-scanning alerts (Go x/net + x/text, llm-bridge prompt injection) ([#2162](https://github.com/kguardian-dev/kguardian/issues/2162)) ([941e878](https://github.com/kguardian-dev/kguardian/commit/941e8780159fe6b3787cc6a9a03282df8b0ad848))
+* use the stored workload selector in every generator and say what each selector is built from ([#2085](https://github.com/kguardian-dev/kguardian/issues/2085)) ([c36d334](https://github.com/kguardian-dev/kguardian/commit/c36d334d697784068bfe8d9117821bc8317e9a78)), refs [#1494](https://github.com/kguardian-dev/kguardian/issues/1494)
+
+
+### Documentation
+
+* bring tool counts, the roadmap, the comparison table and the kernel note in line with the code ([#2081](https://github.com/kguardian-dev/kguardian/issues/2081)) ([8d99c49](https://github.com/kguardian-dev/kguardian/commit/8d99c4911c03cfbe3cac3d86bfe4b5e32636c405))
+* the ingress tip now says to route only /mcp, and the two variables are ([25fac67](https://github.com/kguardian-dev/kguardian/commit/25fac67601aa37e8237fe7d186913600e655b481))
+
 ## [1.13.2](https://github.com/kguardian-dev/kguardian/compare/llm-bridge/v1.13.1...llm-bridge/v1.13.2) (2026-10-01)
 
 
