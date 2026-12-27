@@ -1,5 +1,25 @@
 # Changelog
 
+## [1.22.0](https://github.com/kguardian-dev/kguardian/compare/frontend/v1.21.1...frontend/v1.22.0) (2026-12-27)
+
+
+### Features
+
+* **chart:** harden defaults (non-root UID 65532, explicit namespaces, init container resources) ([#2163](https://github.com/kguardian-dev/kguardian/issues/2163)) ([62912a7](https://github.com/kguardian-dev/kguardian/commit/62912a7c0f0d0cf97d848b17860de527ecb72530))
+
+
+### Bug Fixes
+
+* **deps:** resolve all open Dependabot alerts ([#2161](https://github.com/kguardian-dev/kguardian/issues/2161)) ([3afd735](https://github.com/kguardian-dev/kguardian/commit/3afd735b4a8daeae8efb007200b77db86fa307dd))
+* **frontend:** make the posture tiles clickable, and the Workloads tiles meaningful ([#1916](https://github.com/kguardian-dev/kguardian/issues/1916)) ([cc413b2](https://github.com/kguardian-dev/kguardian/commit/cc413b219e37daeff5bfe44c3e8a3dcad9902b36))
+* **llm-bridge:** require a bearer token on the chat route when CHAT_AUTH_TOKEN is set ([#2077](https://github.com/kguardian-dev/kguardian/issues/2077)) ([25fac67](https://github.com/kguardian-dev/kguardian/commit/25fac67601aa37e8237fe7d186913600e655b481))
+* use the stored workload selector in every generator and say what each selector is built from ([#2085](https://github.com/kguardian-dev/kguardian/issues/2085)) ([c36d334](https://github.com/kguardian-dev/kguardian/commit/c36d334d697784068bfe8d9117821bc8317e9a78)), refs [#1494](https://github.com/kguardian-dev/kguardian/issues/1494)
+
+
+### Documentation
+
+* the ingress tip now says to route only /mcp, and the two variables are ([25fac67](https://github.com/kguardian-dev/kguardian/commit/25fac67601aa37e8237fe7d186913600e655b481))
+
 ## [1.21.1](https://github.com/kguardian-dev/kguardian/compare/frontend/v1.21.0...frontend/v1.21.1) (2026-09-30)
 
 
