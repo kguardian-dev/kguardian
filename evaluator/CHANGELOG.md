@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.5.3](https://github.com/kguardian-dev/kguardian/compare/evaluator/v0.5.2...evaluator/v0.5.3) (2026-12-27)
+
+
+### Bug Fixes
+
+* **deps:** update kubernetes monorepo to v0.37.2 ([#2036](https://github.com/kguardian-dev/kguardian/issues/2036)) ([a7aa15b](https://github.com/kguardian-dev/kguardian/commit/a7aa15b3af24e1f951f1b1912786b38acf5f3fce))
+* **deps:** update module sigs.k8s.io/controller-runtime to v0.25.2 ([#1919](https://github.com/kguardian-dev/kguardian/issues/1919)) ([7078980](https://github.com/kguardian-dev/kguardian/commit/7078980492862fca11d11317f75c2c98b008878a))
+* **deps:** update module sigs.k8s.io/controller-runtime to v0.25.3 ([#2129](https://github.com/kguardian-dev/kguardian/issues/2129)) ([08da93d](https://github.com/kguardian-dev/kguardian/commit/08da93dc2539d7c6676607d318284bf3ab55aa08))
+* **evaluator:** check a named peer's address and honour observedDirection ([#2076](https://github.com/kguardian-dev/kguardian/issues/2076)) ([9d80beb](https://github.com/kguardian-dev/kguardian/commit/9d80beb8fd6e77e6f0b7b12604174b40cd9417e0)), refs [#2072](https://github.com/kguardian-dev/kguardian/issues/2072)
+* resolve code-scanning alerts (Go x/net + x/text, llm-bridge prompt injection) ([#2162](https://github.com/kguardian-dev/kguardian/issues/2162)) ([941e878](https://github.com/kguardian-dev/kguardian/commit/941e8780159fe6b3787cc6a9a03282df8b0ad848))
+
 ## [0.5.2](https://github.com/kguardian-dev/kguardian/compare/evaluator/v0.5.1...evaluator/v0.5.2) (2026-09-30)
 
 
