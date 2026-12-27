@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.18.0](https://github.com/kguardian-dev/kguardian/compare/controller/v1.17.2...controller/v1.18.0) (2026-12-27)
+
+
+### Features
+
+* evaluate the extended Pod Security Standards checks ([#2180](https://github.com/kguardian-dev/kguardian/issues/2180)) ([ff56e26](https://github.com/kguardian-dev/kguardian/commit/ff56e2620d3a96842a9c722efdfe5f47714f0618)), refs [#1533](https://github.com/kguardian-dev/kguardian/issues/1533)
+
 ## [1.17.2](https://github.com/kguardian-dev/kguardian/compare/controller/v1.17.1...controller/v1.17.2) (2026-09-30)
 
 
