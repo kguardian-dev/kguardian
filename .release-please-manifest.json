@@ -1,6 +1,6 @@
 {
   "controller": "1.17.2",
-  "broker": "1.20.1",
+  "broker": "1.21.0",
   "frontend": "1.21.1",
   "advisor": "1.12.0",
   "charts/kguardian": "1.29.2",
