@@ -1,5 +1,25 @@
 # Changelog
 
+## [1.30.0](https://github.com/kguardian-dev/kguardian/compare/chart/v1.29.2...chart/v1.30.0) (2026-12-27)
+
+
+### Features
+
+* **chart:** add ai.chat.auth.existingSecret and ai.allowedModels for the llm-bridge chat route ([#2083](https://github.com/kguardian-dev/kguardian/issues/2083)) ([88ce0ec](https://github.com/kguardian-dev/kguardian/commit/88ce0ecfbb6b46418b647bff46fac6a9ba4a7f38))
+* **chart:** add an opt-in llm-bridge NetworkPolicy and an unauthenticated-broker install notice ([#2082](https://github.com/kguardian-dev/kguardian/issues/2082)) ([f7e49a6](https://github.com/kguardian-dev/kguardian/commit/f7e49a6a5ff4d1848428e3ede100456089a44c53))
+* **chart:** harden defaults (non-root UID 65532, explicit namespaces, init container resources) ([#2163](https://github.com/kguardian-dev/kguardian/issues/2163)) ([62912a7](https://github.com/kguardian-dev/kguardian/commit/62912a7c0f0d0cf97d848b17860de527ecb72530))
+
+
+### Bug Fixes
+
+* **chart:** place SSO SecurityPolicy and DB secret lookup in the right namespace ([#2182](https://github.com/kguardian-dev/kguardian/issues/2182)) ([8231ae0](https://github.com/kguardian-dev/kguardian/commit/8231ae0b05b96bc10d9b6fdfa8f58b62f75e6a7e))
+* **deps:** update ghcr.io/kguardian-dev/kguardian/cataloger docker tag to v0.1.4 ([#1926](https://github.com/kguardian-dev/kguardian/issues/1926)) ([3323847](https://github.com/kguardian-dev/kguardian/commit/3323847937bc72b6c32caca9008b4a805b92747f))
+
+
+### Documentation
+
+* bring tool counts, the roadmap, the comparison table and the kernel note in line with the code ([#2081](https://github.com/kguardian-dev/kguardian/issues/2081)) ([8d99c49](https://github.com/kguardian-dev/kguardian/commit/8d99c4911c03cfbe3cac3d86bfe4b5e32636c405))
+
 ## [1.29.2](https://github.com/kguardian-dev/kguardian/compare/chart/v1.29.1...chart/v1.29.2) (2026-10-01)
 
 
